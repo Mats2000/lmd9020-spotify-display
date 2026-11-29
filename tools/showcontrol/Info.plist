@@ -28,6 +28,8 @@
 	<string>NSApplication</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Show Control asks Spotify for the song and cover, for the display and the lights.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Show Control drives Bluetooth lights, like an LED panel, with the music.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Show Control sends the music to your display and lights on this network.</string>
 </dict>
