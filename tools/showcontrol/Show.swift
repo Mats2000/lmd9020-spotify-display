@@ -60,6 +60,12 @@ final class Show: ObservableObject {
     }
     @Published var blackout = false { didSet { wake(); pushPlan(); applyTiles() } }
     @Published var flash = false { didSet { wake(); pushPlan(); applyTiles(); flashOthers(); screen.flash(flash) } }
+    // The phone page on the web (the Vercel relay): off, the Mac sends it nothing at all. Kept.
+    @Published var webOn: Bool = UserDefaults.standard.object(forKey: "relayOn") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(webOn, forKey: "relayOn") }
+    }
+    // House lights: every light warm white (at the master), music or not, until turned off.
+    @Published var house = false { didSet { wake(); pushPlan() } }
     private var flashTimer: Timer?
     // The display and TILES go white too, told again every 50 ms while held: each lets go by
     // itself soon after the last (the display in 0.4 s, TILES as its hit fades).
@@ -711,6 +717,8 @@ final class Show: ObservableObject {
         p.lampsOn = lampsOn
         p.blackout = blackout
         p.flash = flash
+        p.house = house
+        p.houseLevel = Double(master) / 100
         if master < 100 {
             p.fixtures = p.fixtures.map { f in
                 var f = f

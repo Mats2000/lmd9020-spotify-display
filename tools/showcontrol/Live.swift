@@ -99,7 +99,8 @@ struct LivePage: View {
                     .disabled(show.autopilot == nil)
                 DeskButton(title: "Impacts", lit: show.impacts) { show.impacts.toggle() }
             }
-            Text("Flash: hold for every light white. Freeze holds the autopilot's look. Impacts: lightning on a sudden hit after a quiet stretch.")
+            DeskButton(title: "House lights", lit: show.house) { show.house.toggle() }
+            Text("Flash: hold for every light white. Freeze holds the autopilot's look. Impacts: lightning on a sudden hit after a quiet stretch. House lights: every light warm white at the master, music or not.")
                 .font(.soraLight(11)).foregroundColor(Sentia.ink2)
         }
         .padding(18)
@@ -276,6 +277,8 @@ struct SettingsPage: View {
                 HStack(alignment: .top, spacing: 56) {
                     VStack(alignment: .leading, spacing: 6) {
                         SectionLabel(text: "Phone remote").padding(.bottom, 6)
+                        SentiaToggle(title: show.webOn ? "On the web" : "Off the web (home Wi-Fi only)", on: $show.webOn)
+                            .padding(.bottom, 8)
                         Text(show.publicAddress ?? "Not on the web yet").font(.sora(13)).textSelection(.enabled)
                         Text("At home also \(show.webAddress ?? "—")").font(.soraLight(12)).foregroundColor(Sentia.ink2).textSelection(.enabled)
                         Text(show.hasPassword ? "Phones sign in with the password set here." : "Set a password before a phone can sign in.")

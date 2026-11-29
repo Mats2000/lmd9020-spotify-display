@@ -324,6 +324,10 @@ TILES) are for setting things up; **Settings** holds the phone remote, the timin
   at full while the button is down. The display and TILES are told again every 50 ms and let go
   by themselves soon after the last, and from a phone it all lets go after 5 s, in case the
   release is lost.
+- **House lights** turns every light warm white (2700 K, each light's own white: the lamp's colour
+  temperature, the bulb's) at the Master's level, with music or without and even with Lights off,
+  until pressed again. Kicks and swells leave the lights alone meanwhile; Blackout and Flash still
+  go over it. Turned off with no music playing, the lights go back to how they were before.
 - **Freeze** holds the autopilot on its current look (only with the autopilot on).
 - **Impacts** adds lightning to sudden hits after a quiet stretch, for slow and cinematic music:
   a double white flicker on the lamps and the display, a white flash on the bulb and a hit on
@@ -401,7 +405,7 @@ kept in `~/Library/Logs/Show Control/display.log`: each song, each cover (downlo
 prefetch, how long it took, the memory and stack left), every 30 s the render timing.
 
 **On a phone:** the app serves a remote on port 8770. Its **Live** tab is the on-the-go desk: tempo
-and moment, the level, Master, Blackout, Flash and Freeze, then the autopilot (its style, what it's
+and moment, the level, Master, Blackout, Flash, Freeze and House lights, then the autopilot (its style, what it's
 running, Next look, the palette and macros), the scene pads and lights and TILES on or off; then
 Lights, Scenes and Display. Set a
 password on the Settings page (4 characters or more); a phone signs in once and keeps a long random
@@ -411,9 +415,14 @@ makes it an app.
 
 **On the web** (`showcontrol.matiascevallos.com`, from `tools/showcontrol/site`): a Vercel project
 serves the same page with a relay behind it, and Show Control reaches out to it, so nothing on the
-home network is opened. The Mac keeps one request open to the relay (`api/mac`), which hands over a
-tap the moment one is queued (a blocking pop on Upstash Redis, free plan); while a phone is
-looking, the Mac posts its state a few times a second. The Mac sends the relay the password's
+home network is opened. It's kept cheap on Vercel and Redis (Upstash, free plan): with no phone
+looking, the Mac checks the relay (`api/mac`) for taps every 10 s, a quick call and one Redis
+command. A phone looking wakes it within those 10 s; then the Mac holds a call open up to 2 s (a
+blocking pop: a tap arrives the moment it's queued) and sends its state only when it changed. The
+page asks every 2 s on the web (700 ms at home, from the Mac itself). Settings > Phone remote > "On
+the web" (and the menu bar's "Phone page on the web") turns the web side off: the Mac sends nothing
+at all, phones see that it's off and ask only every 30 s, and taps queued meanwhile are dropped
+when it comes back. At home the page keeps working either way. The Mac sends the relay the password's
 salt and hash and a key generation, so the relay checks sign-ins itself and gives phones signed
 keys; "Sign out every phone" or a new password moves the generation on, and removing the password
 removes it from the relay too. The Mac proves itself with a secret stored as `MAC_SECRET` on Vercel
@@ -460,7 +469,7 @@ playing, and for the song and cover in the preview) and access to devices on the
 It only records while Spotify plays, so the menu bar's recording indicator goes away about ten
 seconds after the music stops (and never shows with the style set to Off). After allowing recording in System
 Settings > Privacy & Security, quit and reopen the app. It lives in the menu bar (the logo's
-light and beam): its menu shows what it's doing and has Open, Lights, Blackout and Quit (Quit
+light and beam): its menu shows what it's doing and has Open, Lights, House lights, Blackout and Quit (Quit
 stops it and puts the lights back). The Dock icon is there only while the window is open, and
 closing the window keeps the show running. "Open at login" starts it with the Mac, straight to the
 menu bar. After three minutes with no music, no window and no phone looking, it sleeps (the icon

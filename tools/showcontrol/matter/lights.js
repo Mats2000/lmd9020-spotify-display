@@ -124,7 +124,13 @@ switch (command) {
                         level, transitionTime: fade, optionsMask: {}, optionsOverride: {},
                     }));
                 }
-                if (cmd.r !== undefined && part.stateOf(ColorControlClient) !== undefined) {
+                const cc = part.stateOf(ColorControlClient);
+                if (cmd.kelvin !== undefined && cc?.colorTempPhysicalMinMireds !== undefined) {  // a white of its own (house lights)
+                    const mireds = Math.max(cc.colorTempPhysicalMinMireds, Math.min(cc.colorTempPhysicalMaxMireds ?? 500, Math.round(1e6 / cmd.kelvin)));
+                    await timed(light, () => part.commandsOf(ColorControlClient).moveToColorTemperature({
+                        colorTemperatureMireds: mireds, transitionTime: fade, optionsMask: { executeIfOff: true }, optionsOverride: { executeIfOff: true },
+                    }));
+                } else if (cmd.r !== undefined && cc !== undefined) {
                     const hs = rgbToHueSat(cmd.r, cmd.g, cmd.b);
                     // Taken while off too (the show turns it off between strobe kicks).
                     await timed(light, () => part.commandsOf(ColorControlClient).moveToHueAndSaturation({

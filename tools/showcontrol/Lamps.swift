@@ -391,6 +391,21 @@ final class GoveeLamps {
         if st["onOff"] as? Int == 0 { send(#"{"msg":{"cmd":"turn","data":{"value":0}}}"#, to: ip, port: 4003) }
     }
 
+    // House lights: streaming off and the lamp's own white at a colour temperature, held by the lamp
+    // itself (nothing streams meanwhile); `on: false` streams again for the show.
+    func house(_ ip: String, on: Bool, kelvin: Int = 2700, level: Int = 100) {
+        guard isLive(ip) else { return }
+        if on {
+            razer(on: false, ip)
+            send(#"{"msg":{"cmd":"turn","data":{"value":1}}}"#, to: ip, port: 4003)
+            send(#"{"msg":{"cmd":"colorwc","data":{"color":{"r":0,"g":0,"b":0},"colorTemInKelvin":\#(kelvin)}}}"#, to: ip, port: 4003)
+            send(#"{"msg":{"cmd":"brightness","data":{"value":\#(max(1, min(100, level)))}}}"#, to: ip, port: 4003)
+        } else {
+            send(#"{"msg":{"cmd":"brightness","data":{"value":100}}}"#, to: ip, port: 4003)
+            razer(on: true, ip)
+        }
+    }
+
     // Lets go of a lamp someone else (Alexa) took: streaming off, nothing put back.
     func release(_ ip: String) {
         lock.lock()
@@ -614,6 +629,8 @@ final class MatterLights {
     func look(_ id: String, _ c: RGB, level: Double, fade: Double) {
         send(["id": id, "r": Int(c.r), "g": Int(c.g), "b": Int(c.b), "level": level, "fade": fade])
     }
+    // The bulb's own white at a colour temperature (house lights).
+    func white(_ id: String, kelvin: Int, level: Double, fade: Double) { send(["id": id, "kelvin": kelvin, "level": level, "fade": fade]) }
     // Off at once, no fade (Blackout); the show's own, not someone else's.
     func off(_ id: String) { send(["id": id, "off": true]) }
     // Straight to `level`, then down to `then` over `fall` seconds as soon as the light has it, or

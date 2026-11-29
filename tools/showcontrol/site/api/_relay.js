@@ -44,7 +44,7 @@ export async function forPhone(req) {
     const [state, auth, watch] = await redis.mget("sc:state", "sc:auth", "sc:watch");
     const epoch = keyEpoch(req.headers["x-show-key"]);
     if (!auth || epoch === null || epoch !== auth.epoch) return null;
-    if (!watch) await redis.pipeline().rpush("sc:taps", JSON.stringify({ action: "wake" })).set("sc:watch", 1, { ex: 10 }).exec();
+    if (!watch && !state?.webOff) await redis.pipeline().rpush("sc:taps", JSON.stringify({ action: "wake" })).set("sc:watch", 1, { ex: 10 }).exec();
     return state ?? { title: "", artist: "", status: "Waiting for the Mac…", lampsOn: false, fixtures: [], presets: [], scenes: [],
                       styles: [], schemes: [], movements: [], sources: [], directions: [], style: "", scheme: "" };
 }

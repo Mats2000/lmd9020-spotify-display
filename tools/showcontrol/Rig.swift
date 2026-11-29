@@ -12,9 +12,12 @@ final class Rig {
         var preview = LampLook.builtIn[0]  // the look open on the Lights page
         var previewSegments = 14
         var lampsOn = true
-        // The desk's overrides: every light dark, or every light white while held.
+        // The desk's overrides: every light dark, every light white while held, or house lights (every
+        // light warm white at `houseLevel`, music or not, Lights on or off).
         var blackout = false
         var flash = false
+        var house = false
+        var houseLevel = 1.0
     }
     struct Timing: Equatable {
         var captureMs = 0, bufferMs = 0
@@ -329,7 +332,7 @@ final class Rig {
     }
 
     private func flash(_ f: Fixture, _ strength: Float) {
-        guard !plan.blackout, !plan.flash else { return }
+        guard !plan.blackout, !plan.flash, !plan.house else { return }
         let amount = Double(f.settings.kick) / 100
         // A Matter bulb takes a kick as two commands of a round trip each: closer together than about
         // two round trips and they queue in it, run together (it looks like fading) and fall behind.
@@ -359,7 +362,7 @@ final class Rig {
     func bass(_ strength: Float, played: Double) {
         queue.async {
             self.preview.bass(strength)
-            guard self.plan.lampsOn, !self.plan.blackout, !self.plan.flash else { return }
+            guard self.plan.lampsOn, !self.plan.blackout, !self.plan.flash, !self.plan.house else { return }
             let heard = Sync.heard(played)
             for f in self.plan.fixtures where self.driving.contains(f.id) {
                 let id = f.id, work = { [weak self] in
@@ -403,21 +406,40 @@ final class Rig {
         live[f.id] = colours
     }
 
-    // Blackout (black) or Flash (white), over the look: the lamp streams it every tick, the bulb
-    // gets it once (off with no fade, or white at full).
-    private var overridden: [String: Bool] = [:]  // fixture: white?
-    private func override(_ f: Fixture, white: Bool) {
-        switch f.kind {
-        case .govee:
-            let c = white ? RGB(255, 255, 255) : .black
+    // Blackout (black), Flash (white) or house lights (warm white), over the look. Black and white:
+    // the lamp streams them every tick, the bulb gets them once (off with no fade, or white at full).
+    // House lights go to each light once as its own white, which it holds.
+    enum Override { case black, white, house }
+    static let houseKelvin = 2700, houseColour = RGB(255, 180, 110)
+    private var overridden: [String: Override] = [:]
+    private func override(_ f: Fixture, _ o: Override) {
+        let was = overridden[f.id]
+        overridden[f.id] = o
+        let level = plan.houseLevel
+        switch (f.kind, o) {
+        case (.govee, .house):
+            guard was != .house || houseSent[f.id] != level else { return }
+            govee.house(f.address, on: true, kelvin: Self.houseKelvin, level: Int((level * 100).rounded()))
+            houseSent[f.id] = level
+            live[f.id] = [RGB](repeating: Self.houseColour.scaled(level), count: f.segments)
+        case (.govee, _):
+            if was == .house { govee.house(f.address, on: false) }
+            let c = o == .white ? RGB(255, 255, 255) : .black
             send(f, [RGB](repeating: c, count: f.segments), raw: true)
-        case .matter:
-            guard overridden[f.id] != white else { break }
-            if white { matter.look(f.address, RGB(255, 255, 255), level: 1, fade: 0) } else { matter.off(f.address) }
-            live[f.id] = [white ? RGB(255, 255, 255) : .black]
+        case (.matter, _):
+            guard was != o || (o == .house && houseSent[f.id] != level) else { return }
+            switch o {
+            case .white: matter.look(f.address, RGB(255, 255, 255), level: 1, fade: 0)
+            case .black: matter.off(f.address)
+            case .house:
+                matter.white(f.address, kelvin: Self.houseKelvin, level: max(0.01, level), fade: 0.6)
+                houseSent[f.id] = level
+            }
+            live[f.id] = [o == .white ? RGB(255, 255, 255) : o == .black ? .black : Self.houseColour.scaled(level)]
         }
-        overridden[f.id] = white
+        if o != .house { houseSent[f.id] = nil }
     }
+    private var houseSent: [String: Double] = [:]  // the level a bulb was last given for house lights
 
     private func start(_ f: Fixture) {
         switch f.kind {
@@ -433,6 +455,8 @@ final class Rig {
         case .matter: matter.restore(f.address)
         }
         live[f.id] = nil
+        overridden[f.id] = nil
+        houseSent[f.id] = nil
     }
 
     private func tick() {
@@ -462,18 +486,19 @@ final class Rig {
         let shown = preview.frame(dt: dt, energy: r.playing ? energy : 0.35)
 
         for f in plan.fixtures {
-            let on = plan.lampsOn && f.settings.on && !f.held
-            let want = on && (r.playing || (driving.contains(f.id) && quietFor < 10))  // ten quiet seconds, then back as they were
+            let on = (plan.lampsOn || plan.house) && f.settings.on && !f.held
+            let want = on && (plan.house || r.playing || (driving.contains(f.id) && quietFor < 10))  // ten quiet seconds, then back as they were
             if !want {
                 if driving.remove(f.id) != nil && !f.held { stop(f) }
                 continue
             }
             if driving.insert(f.id).inserted { start(f) }
-            if plan.blackout || plan.flash {
-                override(f, white: plan.flash && !plan.blackout)
+            if plan.blackout || plan.flash || plan.house {
+                override(f, plan.blackout ? .black : plan.flash ? .white : .house)
                 continue
             }
-            if overridden.removeValue(forKey: f.id) != nil {  // back from an override: the look's colour and level again
+            if let was = overridden.removeValue(forKey: f.id) {  // back from an override: the look's colour and level again
+                if was == .house && f.kind == .govee { govee.house(f.address, on: false) }
                 matterColour[f.id] = nil
                 matterLevel[f.id] = nil
                 lastStep[f.id] = -1
@@ -491,7 +516,7 @@ final class Rig {
                     let w = lightning(struck), frame = e.frame(dt: dt, energy: energy).map { $0.scaled(Double(f.settings.brightness) / 100) }
                     send(f, frame.map { RGB.mix($0, RGB(255, 255, 255), w) }, raw: true)
                 } else {
-                    override(f, white: true)
+                    override(f, .white)
                 }
                 continue
             }

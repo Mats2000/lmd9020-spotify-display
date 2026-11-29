@@ -121,8 +121,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         menu.addItem(.separator())
         add(menu, "Open Show Control", #selector(open))
         add(menu, "Lights", #selector(toggleLights), on: show.lampsOn)
+        add(menu, "House lights", #selector(toggleHouse), on: show.house)
         add(menu, "Blackout", #selector(toggleBlackout), on: show.blackout)
         add(menu, "Visualizer on screen", #selector(toggleScreen), on: show.screenOpen)
+        add(menu, "Phone page on the web", #selector(toggleWeb), on: show.webOn)
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Show Control", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
@@ -133,6 +135,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc private func toggleLights() { show.lampsOn.toggle() }
     @objc private func toggleBlackout() { show.blackout.toggle() }
+    @objc private func toggleHouse() { show.house.toggle() }
+    @objc private func toggleWeb() { show.webOn.toggle() }
     @objc private func toggleScreen() { show.toggleScreen() }
 }
 
