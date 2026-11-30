@@ -375,6 +375,12 @@ void vizTask(void*) {
             }
             continue;
         }
+        if (len == 5 && memcmp(buf, "LMDB", 4) == 0) {  // the Mac's Blackout, resent every 100 ms while on
+            xSemaphoreTake(lock, portMAX_DELAY);
+            shared.audio.blackUntil = buf[4] ? (millis() + 400) | 1 : 0;
+            xSemaphoreGive(lock);
+            continue;
+        }
         if (len == 5 && memcmp(buf, "LMDF", 4) == 0) {  // the Mac's Flash, resent every 50 ms while held
             xSemaphoreTake(lock, portMAX_DELAY);
             shared.audio.flashUntil = buf[4] ? (millis() + 400) | 1 : 0;

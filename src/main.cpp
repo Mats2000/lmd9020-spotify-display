@@ -237,8 +237,9 @@ void loop() {
     uint32_t start = micros();
     stage = STAGE_DRAWING;
     scene.render(canvas, np, clock, millis());
-    if (np.audio.flashUntil && (int32_t)(np.audio.flashUntil - millis()) > 0) {
-        canvas.fill(0xFF);  // white, with the cover's and the glow's palettes off
+    bool black = np.audio.blackUntil && (int32_t)(np.audio.blackUntil - millis()) > 0;
+    if (black || (np.audio.flashUntil && (int32_t)(np.audio.flashUntil - millis()) > 0)) {
+        canvas.fill(black ? 0x00 : 0xFF);  // black or white, with the cover's and the glow's palettes off
         ESP_8_BIT_composite::setRegion(0, 0, 0, 0, nullptr);
         ESP_8_BIT_composite::setBand(0, 0, nullptr);
     } else {

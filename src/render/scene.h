@@ -30,6 +30,7 @@ struct NowPlaying {
         uint32_t atMs = 0;         // millis() when the last update arrived; 0 = never
         uint8_t one[3] = {255, 0, 255};  // the colour for SCHEME_ONE
         uint32_t flashUntil = 0;   // millis() the Mac's Flash holds the screen white until; 0 = not
+        uint32_t blackUntil = 0;   // millis() the Mac's Blackout holds it black until (over Flash); 0 = not
     } audio;
 };
 
