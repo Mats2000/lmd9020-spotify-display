@@ -61,6 +61,7 @@ struct ShowScene: Codable, Identifiable, Equatable {
     var fixtures: [String: FixtureSettings]
     var style: String
     var scheme: String
+    var pins: [String: String]? = nil  // a desk scene: the lanes it pins (older scenes: none)
 }
 
 // ~/Library/Application Support/Show Control/venue.json: each light's settings and the scenes.

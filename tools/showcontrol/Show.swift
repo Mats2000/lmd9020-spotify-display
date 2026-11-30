@@ -10,7 +10,7 @@ let schemes = ["Cover Colours", "Sentia", "Ice", "Amber", "Soft Club"]  // Colou
 let oneColourScheme = "One Colour"  // the display's scheme 5, in Show.paletteColour
 
 final class Show: ObservableObject {
-    enum Page: String, CaseIterable { case live = "Live", lights = "Lights", display = "Display", tiles = "TILES", settings = "Settings" }
+    enum Page: String, CaseIterable { case live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", settings = "Settings" }
 
     @Published var page: Page = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .live {
         didSet { UserDefaults.standard.set(page.rawValue, forKey: "page"); wantFrames(); previewTimer() }
@@ -56,10 +56,74 @@ final class Show: ObservableObject {
     // The desk: a master over every light's brightness (kept), Blackout, Flash while held, and
     // Freeze for the autopilot's look (none kept: a restart never comes up dark or frozen).
     @Published var master: Int = UserDefaults.standard.object(forKey: "master") as? Int ?? 100 {
-        didSet { UserDefaults.standard.set(master, forKey: "master"); pushPlan(); applyTiles() }
+        didSet { UserDefaults.standard.set(master, forKey: "master"); pushPlan(); applyTiles(); panelDesk() }
     }
-    @Published var blackout = false { didSet { wake(); pushPlan(); applyTiles() } }
-    @Published var flash = false { didSet { wake(); pushPlan(); applyTiles(); flashOthers(); screen.flash(flash) } }
+    // Blackout: everything dark, the screens too (the display and this Mac's screen); over Flash and Strobe.
+    @Published var blackout = false { didSet { wake(); pushPlan(); applyTiles(); panelDesk(); blackOthers() } }
+    // Strobe, held: every light white on each beat, dark between.
+    @Published var strobe = false { didSet { wake(); pushPlan() } }
+    private var blackTimer: Timer?
+    // The display goes black while told so every 100 ms (it lets go by itself 0.4 s after the last).
+    private func blackOthers() {
+        blackTimer?.invalidate()
+        blackTimer = nil
+        let link = link, on = blackout
+        link.send(Array("LMDB".utf8) + [on ? 1 : 0])
+        screen.black(on)
+        guard on else { return }
+        blackTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in link.send(Array("LMDB".utf8) + [1]) }
+    }
+    // Strobe from a phone: let go after 5 s on its own, like Flash.
+    func phoneStrobe(_ on: Bool) {
+        strobe = on
+        guard on else { return }
+        let at = Date()
+        strobeAt = at
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.strobeAt == at { self?.strobe = false }
+        }
+    }
+    private var strobeAt = Date.distantPast
+
+    // MARK: The desk's lanes
+
+    // Each output pinned over the autopilot (or over your own settings while it's off): "lmd" a
+    // visualizer, "panel" a panel show, "mac" a screen scene, "tiles" a TILES animation (its
+    // number), "f:<light>" a preset look ("look:<id>") or a bulb's style ("bulb:<style>"). Not
+    // kept: a restart comes up unpinned.
+    @Published var pins: [String: String] = [:] {
+        didSet {
+            guard pins != oldValue else { return }
+            pushPlan()
+            applyStyle()
+            applyTiles()
+            panel.pinned = pins["panel"].flatMap(PanelShow.Content.init)
+            screenSettings()
+        }
+    }
+    // Scenes fire now, or on the next beat, bar or four bars: counted in kicks (the app doesn't
+    // know where a bar starts), with a fallback in time if the kicks stop.
+    enum FireOn: String, CaseIterable { case now, beat, bar, bars4 }
+    @Published var fireOn = FireOn(rawValue: UserDefaults.standard.string(forKey: "fireOn") ?? "") ?? .bar {
+        didSet { UserDefaults.standard.set(fireOn.rawValue, forKey: "fireOn") }
+    }
+    @Published private(set) var pendingScene: UUID?
+    private var pendingKicks = 0, pendingBy = Date.distantFuture
+
+    func fire(_ id: UUID) {
+        let kicks = [FireOn.now: 0, .beat: 1, .bar: 4, .bars4: 16][fireOn] ?? 0
+        guard kicks > 0, timing.playing else { pendingScene = nil; recall(id); return }
+        pendingScene = id
+        pendingKicks = kicks
+        let beat = timing.period > 0.25 ? timing.period : 0.5
+        pendingBy = Date().addingTimeInterval(Double(kicks) * beat * 1.5 + 0.5)
+    }
+    private func sceneKick() {
+        guard let id = pendingScene else { return }
+        pendingKicks -= 1
+        if pendingKicks <= 0 { pendingScene = nil; recall(id) }
+    }
+    @Published var flash = false { didSet { wake(); pushPlan(); applyTiles(); flashOthers(); screen.flash(flash); panelDesk() } }
     // The phone page on the web (the Vercel relay): off, the Mac sends it nothing at all. Kept.
     @Published var webOn: Bool = UserDefaults.standard.object(forKey: "relayOn") as? Bool ?? true {
         didSet { UserDefaults.standard.set(webOn, forKey: "relayOn") }
@@ -207,7 +271,7 @@ final class Show: ObservableObject {
     @Published var screenCaption = UserDefaults.standard.object(forKey: "screenCaption") as? Bool ?? true {
         didSet { UserDefaults.standard.set(screenCaption, forKey: "screenCaption"); screenSettings() }
     }
-    private func screenSettings() { screen.apply(["scene": screenScene, "res": screenRes, "caption": screenCaption]) }
+    private func screenSettings() { screen.apply(["scene": pins["mac"] ?? screenScene, "res": screenRes, "caption": screenCaption]) }
     // The screen with the menu bar (the main display) unless another is picked.
     func toggleScreen(on index: Int = 0) {
         if screenOpen { screen.close(); return }
@@ -218,8 +282,31 @@ final class Show: ObservableObject {
         screen.setSong(title: title, artist: artist, colours: screenColours)
     }
     private var cover: [RGB] = []
-    private func screenPalette() { if screenOpen { screen.setSong(title: "", artist: "", colours: screenColours) } }
-    private var screenColours: [RGB] { showColours.isEmpty ? Self.three(palette == .single ? [paletteColour] : cover) : showColours }
+    private func screenPalette() {
+        if screenOpen { screen.setSong(title: "", artist: "", colours: screenColours) }
+        panelSong()
+    }
+    // The LED panel on Bluetooth (Panel.swift), and which screen the Screens page has open.
+    let panel = PanelShow()
+    enum ScreenTab: String, CaseIterable { case lmd, panel, mac }
+    @Published var screenTab = ScreenTab(rawValue: UserDefaults.standard.string(forKey: "screenTab") ?? "") ?? .lmd {
+        didSet { UserDefaults.standard.set(screenTab.rawValue, forKey: "screenTab"); previewTimer() }
+    }
+    private func panelDesk() { panel.desk(blackout: blackout, flash: flash, master: master) }
+    private func panelSong() { panel.song(title: title, artist: artist, colours: screenColours) }
+    private var screenColours: [RGB] {
+        if let p = pilotColours { return Self.three(p) }
+        return showColours.isEmpty ? Self.three(palette == .single ? [paletteColour] : cover) : showColours
+    }
+    // The autopilot's colours, lamps or none: its palette if one's picked, else its look's
+    // scheme when the look wears one (nil: the cover's).
+    private var pilotColours: [RGB]? {
+        guard autopilot != nil, let r = liveRecipe else { return nil }
+        if palette == .single { return [paletteColour] }
+        let scheme = palette.flatMap { $0 == .cover ? nil : $0.scheme } ?? (r.source == .scheme ? r.scheme : nil)
+        guard let scheme, let i = schemes.firstIndex(of: scheme), i > 0, i <= schemeLampColours.count else { return nil }
+        return schemeLampColours[i - 1]
+    }
     // The lit lamp's palette (Rig.onPalette), as three colours: one becomes dark, itself and pale.
     private var showColours: [RGB] = []
     private static func three(_ c: [RGB]) -> [RGB] {
@@ -276,7 +363,8 @@ final class Show: ObservableObject {
     }
     private var drawTimer: Timer?
     private func previewTimer() {
-        let want = windowVisible && page == .display
+        panel.previewing = windowVisible && page == .display && screenTab == .panel
+        let want = windowVisible && page == .display && screenTab == .lmd
         if want == (drawTimer != nil) { return }
         drawTimer?.invalidate()
         drawTimer = want ? Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.drawPreview() } : nil
@@ -319,6 +407,7 @@ final class Show: ObservableObject {
         analyzer.onKick = { [weak self] s, played, period in
             if screen.wanted { Sync.later(own: screenOwn) { DispatchQueue.main.async { screen.kick(s) } } }
             self?.analyzer.sendKick()
+            Sync.later(own: 0.05) { DispatchQueue.main.async { self?.sceneKick() } }
             self?.rig.kick(s, played: played, period: period)
         }
         analyzer.onBass = { [weak self] s, played in
@@ -349,6 +438,8 @@ final class Show: ObservableObject {
             Sync.later(own: self.displayOwn) { DispatchQueue.main.async { self.strike() } }
         }
         applyStyle()
+        panel.reading = { [weak self] in self?.analyzer.reading ?? Analyzer.Reading() }
+        panelDesk()
 
         rig.onFrames = { [weak self] frames, preview in
             self?.live = frames
@@ -358,6 +449,7 @@ final class Show: ObservableObject {
         rig.onTiming = { [weak self] t in
             guard let self else { return }
             if self.timing != t { self.timing = t }
+            self.panel.tempo(t.period)
             if self.autopilot != nil {
                 self.pilot.step(t)
                 if self.autoTier != self.pilot.tier { self.autoTier = self.pilot.tier }
@@ -381,6 +473,7 @@ final class Show: ObservableObject {
             self.cover = image.map(coverColours) ?? []
             self.rig.setTrack(track.title, track.artist)
             self.screen.setSong(title: track.title, artist: track.artist, colours: self.screenColours)
+            self.panelSong()
             if let image {
                 let cover = rgb(image, size: 320), thumb = rgb(image, size: 64)
                 cover.withUnsafeBufferPointer { c in
@@ -428,6 +521,21 @@ final class Show: ObservableObject {
         applyStyle()
         applyTiles()
         pushPlan()
+        panel.autopilot = autopilot == nil ? nil : liveRecipe.map { Self.panelShow(for: $0, song: title) }
+        screenPalette()  // the screens take the look's colours
+    }
+
+    // The autopilot's look on the panel: one of a few shows (loops, the song, the colours, the
+    // bars) that suit its display style, by the look and the song.
+    static func panelShow(for r: Autopilot.Recipe, song: String) -> PanelShow.Content {
+        let pools: [String: [PanelShow.Content]] = [
+            "Lava": [.plasma, .fire, .ripple, .colours], "Fractal": [.tunnel, .helix, .ripple, .title],
+            "Classic Glow": [.rise, .neon, .drip, .title], "Spectrum": [.sweep, .bars, .checker, .drip],
+            "Pulse Halo": [.ripple, .tunnel, .warp, .elevator], "Rave": [.warp, .checker, .number, .fire, .lightning, .bars],
+        ]
+        let pool = pools[r.display] ?? PanelShow.loops
+        let pick = (r.name + song).unicodeScalars.reduce(7) { $0 &* 31 &+ Int($1.value) } & 0x7fff_ffff
+        return pool[pick % pool.count]
     }
 
     private func applyTiles() {
@@ -452,10 +560,19 @@ final class Show: ObservableObject {
             (t.on, t.animation, t.glow, t.brightness) = (true, .pulse, .white, 100)
             (t.main, t.second, t.accent) = (white, white, white)
         }
+        if let a = pins["tiles"].flatMap(Int.init).flatMap(TilesLink.Animation.init), !flash { t.animation = a }
         rig.tiles.set(t)
     }
 
     private func applyStyle() {
+        styleUnpinned()
+        if let s = pins["lmd"], let i = styles.firstIndex(of: s) {
+            analyzer.enabled = true
+            shuffling = false
+            analyzer.style = UInt8(i)
+        }
+    }
+    private func styleUnpinned() {
         if autopilot != nil, let r = liveRecipe, styleName != "Off" {
             analyzer.enabled = true
             shuffling = false
@@ -495,6 +612,8 @@ final class Show: ObservableObject {
                 }
             }
         }
+        panel.playing(watcher.playing)
+        if let id = pendingScene, Date() > pendingBy { pendingScene = nil; recall(id) }  // the kicks stopped
         displayAddress = link.address
         displayHeard = Date().timeIntervalSince(link.heardAt) < 10
         refreshFixtures()
@@ -532,7 +651,7 @@ final class Show: ObservableObject {
 
     // The window's preview of the display, drawn by the firmware's own scene code.
     private func drawPreview() {
-        guard windowVisible, page == .display else { return }
+        guard windowVisible, page == .display, screenTab == .lmd else { return }
         let r = analyzer.reading
         lmd_demo_set_playing(watcher.playing ? 1 : 0, watcher.paused ? 1 : 0)
         let now = Date(), c = Calendar.current.dateComponents([.hour, .minute, .weekday, .month, .day], from: now)
@@ -661,13 +780,16 @@ final class Show: ObservableObject {
         fixtures[k].held = false
     }
 
+    // A scene is the pinned lanes as they are now (pins only: the rest keeps following the autopilot).
     func saveScene(_ name: String) {
         let settings = Dictionary(uniqueKeysWithValues: fixtures.map { ($0.id, $0.settings) })
-        scenes.append(ShowScene(name: name.isEmpty ? "Scene \(scenes.count + 1)" : name, fixtures: settings, style: styleName, scheme: schemeName))
+        scenes.append(ShowScene(name: name.isEmpty ? "Scene \(scenes.count + 1)" : name, fixtures: settings, style: styleName, scheme: schemeName,
+                                pins: pins))
     }
 
     func recall(_ id: UUID) {
         guard let s = scenes.first(where: { $0.id == id }) else { return }
+        if let p = s.pins { pins = p; return }
         for k in fixtures.indices { if let f = s.fixtures[fixtures[k].id] { fixtures[k].settings = f } }
         styleName = s.style
         schemeName = s.scheme
@@ -712,11 +834,22 @@ final class Show: ObservableObject {
                 return f
             }
         }
+        // Pinned lights: their own preset look, or a bulb's own style, over the autopilot.
+        p.fixtures = p.fixtures.map { f in
+            guard let pin = pins["f:" + f.id] else { return f }
+            var f = f
+            if pin.hasPrefix("look:"), let id = UUID(uuidString: String(pin.dropFirst(5))), let l = looks.first(where: { $0.id == id }) {
+                f.settings.look = l
+            }
+            if pin.hasPrefix("bulb:"), let b = BulbStyle(rawValue: String(pin.dropFirst(5))) { f.settings.bulb = b }
+            return f
+        }
         p.preview = look
         p.previewSegments = light.map { $0.kind == .govee ? $0.segments : 1 } ?? 14
         p.lampsOn = lampsOn
         p.blackout = blackout
         p.flash = flash
+        p.strobe = strobe
         p.house = house
         p.houseLevel = Double(master) / 100
         if master < 100 {

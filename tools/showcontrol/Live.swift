@@ -1,6 +1,7 @@
-// Live: the one page to run a show from, laid out like a lighting desk. The music across the top,
-// the desk on the left (master, Blackout, Flash, Freeze), the autopilot in the middle, scenes as
-// pads on the right. Settings holds what's set once and left.
+// Live: the one page to run a show from, laid out like a festival desk. The music across the top;
+// the desk (master, Blackout, Freeze, House lights) and the autopilot; a lane per output, each
+// following the autopilot or pinned to a look of its own; scenes as pads that fire on the beat;
+// the hold keys. Settings holds what's set once and left.
 
 import SwiftUI
 
@@ -22,7 +23,11 @@ struct LivePage: View {
                 HStack(alignment: .top, spacing: 22) {
                     desk.frame(width: 250)
                     autopilot.frame(maxWidth: .infinity)
-                    scenes.frame(width: 250)
+                }
+                lanes
+                HStack(alignment: .top, spacing: 22) {
+                    scenes.frame(maxWidth: .infinity)
+                    hold.frame(width: 250)
                 }
             }
             .padding(.horizontal, 40)
@@ -36,6 +41,7 @@ struct LivePage: View {
         HStack(spacing: 18) {
             status("Display", show.displayHeard)
             ForEach(show.fixtures) { f in status(f.kind == .govee ? "Lamp" : "Bulb", f.settings.on && !f.held && show.lampsOn, note: f.held ? "Alexa" : nil) }
+            if show.panel.panel.wanted != nil { status("Panel", show.panel.connected) }
             if show.tilesName != nil { status("TILES", show.tiles.on) }
             if show.launchkeyName != nil { status("Launchkey", show.launchkeyOn) }
         }
@@ -91,16 +97,15 @@ struct LivePage: View {
             SentiaSlider(label: "Master", low: .constant(0), high: $show.master, bounds: 0...100, range: false, unit: "%")
             HStack(spacing: 10) {
                 DeskButton(title: "Blackout", lit: show.blackout) { show.blackout.toggle() }
-                DeskButton(title: "Flash", lit: show.flash, momentary: { show.flash = $0 })
-            }
-            HStack(spacing: 10) {
                 DeskButton(title: show.freeze ? "Frozen" : "Freeze", lit: show.freeze) { show.freeze.toggle() }
                     .opacity(show.autopilot == nil ? 0.45 : 1)
                     .disabled(show.autopilot == nil)
+            }
+            HStack(spacing: 10) {
+                DeskButton(title: "House lights", lit: show.house) { show.house.toggle() }
                 DeskButton(title: "Impacts", lit: show.impacts) { show.impacts.toggle() }
             }
-            DeskButton(title: "House lights", lit: show.house) { show.house.toggle() }
-            Text("Flash: hold for every light white. Freeze holds the autopilot's look. Impacts: lightning on a sudden hit after a quiet stretch. House lights: every light warm white at the master, music or not.")
+            Text("Blackout: everything dark, the screens too. Freeze holds the autopilot's look. House lights: every light warm white at the master, music or not. Impacts: lightning on a sudden hit after a quiet stretch.")
                 .font(.soraLight(11)).foregroundColor(Sentia.ink2)
         }
         .padding(18)
@@ -172,21 +177,43 @@ struct LivePage: View {
                 })
     }
 
+    // MARK: Lanes
+
+    private var lanes: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                SectionLabel(text: "Lanes")
+                Text("Click a lane to pin a look of its own over the autopilot; the rest keep following it.")
+                    .font(.soraLight(11)).foregroundColor(Sentia.ink2)
+                Spacer()
+                if !show.pins.isEmpty { Chip(title: "Release all lanes", chosen: false) { show.pins = [:] } }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(show.lanes) { lane in LaneCard(show: show, lane: lane) }
+                }
+            }
+        }
+        .padding(18)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+    }
+
     // MARK: Scenes as pads
+
+    private static let fireNames: [(Show.FireOn, String)] = [(.now, "Now"), (.beat, "Beat"), (.bar, "Bar"), (.bars4, "4 bars")]
 
     private var scenes: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Scenes")
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible())], spacing: 8) {
+            HStack(spacing: 8) {
+                SectionLabel(text: "Scenes")
+                Spacer()
+                Text("Fire on").font(.soraLight(11)).foregroundColor(Sentia.ink2)
+                ForEach(Self.fireNames, id: \.1) { f, n in Chip(title: n, chosen: show.fireOn == f) { show.fireOn = f } }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 ForEach(show.scenes) { sc in
-                    Button { show.recall(sc.id) } label: {
-                        Text(sc.name).font(.sora(12.5)).multilineTextAlignment(.center).lineLimit(2)
-                            .frame(maxWidth: .infinity).frame(height: 56)
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Sentia.line, lineWidth: 1))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .contextMenu { Button("Delete") { show.deleteScene(sc.id) } }
+                    ScenePad(name: sc.name, waiting: show.pendingScene == sc.id) { show.fire(sc.id) }
+                        .contextMenu { Button("Delete") { show.deleteScene(sc.id) } }
                 }
                 Button { naming = true } label: {
                     Image(systemName: "plus").font(.system(size: 13, weight: .light)).foregroundColor(Sentia.ink2)
@@ -197,12 +224,13 @@ struct LivePage: View {
                 .buttonStyle(.plain)
             }
             if naming {
-                TextField("Name this room", text: $sceneName, onCommit: save)
+                TextField("Name this scene", text: $sceneName, onCommit: save)
                     .textFieldStyle(.plain).font(.sora(13))
                     .padding(.horizontal, 10).frame(height: 32)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.periwinkle, lineWidth: 1))
             }
-            Text(show.scenes.isEmpty ? "+ saves the room as it is now: every light, the display's style." : "Click to recall; right-click to delete.")
+            Text(show.scenes.isEmpty ? "+ saves the lanes pinned now as a scene; firing it pins them again, on the beat you pick."
+                 : "Click to fire (a waiting pad blinks until its beat); right-click to delete. + saves the lanes pinned now.")
                 .font(.soraLight(11)).foregroundColor(Sentia.ink2)
         }
         .padding(18)
@@ -213,6 +241,82 @@ struct LivePage: View {
         show.saveScene(sceneName)
         sceneName = ""
         naming = false
+    }
+
+    // MARK: Hold keys
+
+    private var hold: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Hold")
+            HStack(spacing: 10) {
+                DeskButton(title: "Flash", lit: show.flash, momentary: { show.flash = $0 })
+                DeskButton(title: "Strobe", lit: show.strobe, momentary: { show.strobe = $0 })
+            }
+            Text("Flash: everything white while held. Strobe: every light white on each beat, dark between.")
+                .font(.soraLight(11)).foregroundColor(Sentia.ink2)
+        }
+        .padding(18)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+    }
+}
+
+// One output on the desk: its name, Auto or what it's pinned to; click for its looks.
+struct LaneCard: View {
+    @ObservedObject var show: Show
+    let lane: DeskLane
+    @State private var open = false
+
+    var body: some View {
+        let pinned = show.pinLabel(lane)
+        Button { open = true } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(lane.name).font(.sora(13)).lineLimit(1)
+                Text(pinned.map { "Pinned · \($0)" } ?? "\(show.autopilot == nil ? "Yours" : "Auto") · \(lane.now)")
+                    .font(.sora(11)).lineLimit(1)
+                    .foregroundColor(pinned != nil ? Sentia.ink : Sentia.ink2)
+                    .padding(.horizontal, 8).frame(height: 20)
+                    .background(Capsule().fill(pinned != nil ? Sentia.periwinkle : Sentia.panel))
+            }
+            .padding(14)
+            .frame(width: 170, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(pinned != nil ? Sentia.periwinkle : Sentia.line, lineWidth: pinned != nil ? 1.4 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ListRow(title: show.autopilot == nil ? "Your own setting (\(lane.now))" : "Follow the autopilot (\(lane.now))",
+                            chosen: pinned == nil) { show.pins[lane.id] = nil; open = false }
+                    Rectangle().fill(Sentia.line).frame(height: 1).padding(.vertical, 4)
+                    ForEach(lane.options, id: \.value) { o in
+                        ListRow(title: o.label, chosen: show.pins[lane.id] == o.value) { show.pins[lane.id] = o.value; open = false }
+                    }
+                }
+                .padding(10)
+            }
+            .frame(width: 260, height: min(420, CGFloat(lane.options.count) * 34 + 70))
+            .background(Sentia.ink)
+        }
+    }
+}
+
+// A scene pad; blinks magenta while it waits for its beat.
+struct ScenePad: View {
+    let name: String
+    let waiting: Bool
+    let action: () -> Void
+    @State private var blink = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(name).font(.sora(12.5)).multilineTextAlignment(.center).lineLimit(2)
+                .frame(maxWidth: .infinity).frame(height: 56)
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(waiting && blink ? Sentia.magenta : Sentia.line, lineWidth: waiting ? 1.6 : 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in blink = waiting ? !blink : false }
     }
 }
 

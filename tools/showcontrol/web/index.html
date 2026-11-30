@@ -90,6 +90,11 @@ nav[hidden] { display: none; }
 .key { height: 54px; border-radius: 14px; border: 1.2px solid var(--line); background: none; color: var(--text); font: 400 14px Sora, sans-serif; touch-action: none; user-select: none; -webkit-user-select: none; }
 .key.lit { background: #ff00ff; border-color: #ff00ff; color: var(--ink); }
 .pads { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lane { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); font: 400 13px Sora, sans-serif; }
+.lane select { max-width: 58%; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: none; color: var(--text); font: 300 12.5px Sora, sans-serif; padding: 0 8px; }
+.lane.pinned select { border-color: var(--peri); color: var(--peri); }
+.pads button.waiting { border-color: #ff00ff; animation: wait .5s steps(1) infinite; }
+@keyframes wait { 50% { border-color: var(--line); } }
 .pads button { height: 56px; border-radius: 14px; border: 1px solid var(--line); background: none; color: var(--text); font: 400 13px Sora, sans-serif; }
 nav button { flex: 1; max-width: 170px; height: 44px; font: 400 14px Sora, sans-serif; color: var(--ink2); background: none; border: 0; border-radius: 12px; }
 nav button.on { color: var(--text); background: var(--panel); }
@@ -111,13 +116,15 @@ nav button.on { color: var(--text); background: var(--panel); }
 <body>
 <div id="app"></div>
 <nav id="nav" hidden>
-  <button data-tab="autopilot">Live</button><button data-tab="lights">Lights</button><button data-tab="scenes">Scenes</button><button data-tab="display">Display</button>
+  <button data-tab="autopilot">Live</button><button data-tab="lights">Lights</button><button data-tab="scenes">Scenes</button><button data-tab="display">Screens</button>
 </nav>
 <script>
 "use strict";
 const store = { get: k => { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } },
   set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
 let key = store.get("showKey"), tab = store.get("showTab") || "autopilot", picked = store.get("showLight");
+let screenTab = store.get("showScreen") || "lmd";
+if (!["lmd", "panel", "mac"].includes(screenTab)) screenTab = "lmd";
 if (!["autopilot", "lights", "scenes", "display"].includes(tab)) tab = "autopilot";
 let state = null, shape = "", busyUntil = 0;
 const app = document.getElementById("app"), nav = document.getElementById("nav");
@@ -176,7 +183,9 @@ function show(s) {
   const f = current(s), l = f && f.look;
   const k = [tab, s.fixtures.map(x => x.id + x.held + x.on + x.name + x.look.name + x.preset).join(), s.presets.map(p => p.id + p.name).join(),
     s.scenes.map(x => x.id).join(), f && [f.id, f.brightness, f.kick, f.bulb].join(), s.autopilot, s.autoLook, s.palette, s.paletteColour,
-    (s.macros || []).map(m => m.value).join(), s.tilesOn, s.master, s.blackout, s.flash, s.house, s.freeze, s.impacts, l && JSON.stringify(l, Object.keys(l).sort()), s.style, s.scheme, s.lampsOn].join("|");
+    (s.macros || []).map(m => m.value).join(), s.tilesOn, s.master, s.blackout, s.flash, s.strobe, s.house, s.freeze, s.impacts,
+    JSON.stringify(s.lanes || []), s.fireOn, s.pendingScene, l && JSON.stringify(l, Object.keys(l).sort()), s.style, s.scheme, s.lampsOn,
+    screenTab, JSON.stringify(s.panel || {}), JSON.stringify(s.screen || {})].join("|");
   for (const b of nav.querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === tab);
   if (k !== shape) { shape = k; render(s); return; }
   for (const x of s.fixtures) for (const el of document.querySelectorAll(`[data-live="${CSS.escape(x.id)}"]`)) el.outerHTML = strip(x.colours, ` data-live="${esc(x.id)}"`);
@@ -203,10 +212,11 @@ function autopilotTab(s) {
   h += `<div class="bar"><i data-energy style="width:${Math.min(100, Math.round((s.energy || 0) * 140))}%"></i></div>`;
   h += `<h2>Desk</h2>` + slider("Master", "value", s.master, 0, 100, "%", { action: "master" });
   h += `<div class="desk"><button class="key${s.blackout ? " lit" : ""}" ${data({ action: "blackout", on: !s.blackout })}>Blackout</button>
-    <button class="key${s.flash ? " lit" : ""}" id="flashKey">Flash</button>
     <button class="key${s.freeze ? " lit" : ""}" ${s.autopilot === "off" ? "disabled style=\"opacity:.45\"" : ""} ${data({ action: "freeze", on: !s.freeze })}>${s.freeze ? "Frozen" : "Freeze"}</button>
-    <button class="key${s.impacts ? " lit" : ""}" ${data({ action: "impacts", on: !s.impacts })}>Impacts</button>
-    <button class="key span${s.house ? " lit" : ""}" ${data({ action: "house", on: !s.house })}>House lights</button></div>`;
+    <button class="key${s.house ? " lit" : ""}" ${data({ action: "house", on: !s.house })}>House lights</button>
+    <button class="key${s.impacts ? " lit" : ""}" ${data({ action: "impacts", on: !s.impacts })}>Impacts</button></div>`;
+  h += `<h2>Hold</h2><div class="desk"><button class="key${s.flash ? " lit" : ""}" id="flashKey">Flash</button>
+    <button class="key${s.strobe ? " lit" : ""}" id="strobeKey">Strobe</button></div>`;
   h += `<h2>Autopilot</h2><div class="pilot" style="margin-top:0">${PILOTS.map(([k, n, about]) => `<button class="${s.autopilot === k ? "on" : ""}" ${data({ action: "autopilot", style: k })}><b>${n}</b><span>${about}</span></button>`).join("")}</div>`;
   if (s.autopilot !== "off") {
     const p = s.autoParts || {};
@@ -220,7 +230,16 @@ function autopilotTab(s) {
       h += slider(esc(m.name), "value", m.value, 0, 100, "", { action: "macro", index: i }) + `<p class="macro-about">${esc(m.about)}</p>`;
     });
   }
-  if (s.scenes.length) h += `<h2>Scenes</h2><div class="pads">${s.scenes.map(sc => `<button ${data({ action: "sceneRecall", id: sc.id })}>${esc(sc.name)}</button>`).join("")}</div>`;
+  // A lane per output: following the autopilot, or pinned to a look of its own.
+  const lanes = s.lanes || [], pinnedAny = lanes.some(l => l.pinned);
+  h += `<h2>Lanes</h2>${lanes.map(l => `<label class="lane${l.pinned ? " pinned" : ""}"><span class="grow">${esc(l.name)}</span>
+    <select data-lane="${esc(l.id)}"><option value=""${l.pinned ? "" : " selected"}>${s.autopilot === "off" ? "Yours" : "Auto"} · ${esc(l.now)}</option>
+    ${l.options.map(o => `<option value="${esc(o.v)}"${o.v === l.pinned ? " selected" : ""}>${esc(o.l)}</option>`).join("")}</select></label>`).join("")}`;
+  if (pinnedAny) h += `<button class="btn wide" style="margin-top:10px" ${data({ action: "releaseAll" })}>Release all lanes</button>`;
+  if (s.scenes.length) {
+    h += `<h2>Scenes</h2><div class="chips" style="margin-bottom:10px">${[["now", "Now"], ["beat", "Beat"], ["bar", "Bar"], ["bars4", "4 bars"]].map(([k, n]) => chip(n, s.fireOn === k, { action: "fireOn", value: k })).join("")}</div>`;
+    h += `<div class="pads">${s.scenes.map(sc => `<button class="${s.pendingScene === sc.id ? "waiting" : ""}" ${data({ action: "sceneRecall", id: sc.id })}>${esc(sc.name)}</button>`).join("")}</div>`;
+  }
   h += `<div class="quick"><div class="row"><span class="grow">Lights</span>${sw(s.lampsOn, { action: "lamps", on: !s.lampsOn })}</div>`;
   if (s.tilesName) h += `<div class="row"><span class="grow">TILES</span>${sw(s.tilesOn, { action: "tiles", on: !s.tilesOn })}</div>`;
   return h + `</div>`;
@@ -264,6 +283,33 @@ function lightsTab(s) {
   return h;
 }
 
+// The three screens, picked like the Mac's Screens page: the LMD-9020, the LED panel, this Mac.
+function screensTab(s) {
+  const p = s.panel || {}, m = s.screen || {};
+  let h = `<div class="chips" style="margin-top:14px">${[["lmd", "LMD-9020"], ["panel", "LED panel"], ["mac", "This Mac"]].map(([k, n]) =>
+    `<button class="chip${screenTab === k ? " on" : ""}" data-screen="${k}">${n}</button>`).join("")}</div>`;
+  if (screenTab === "lmd") {
+    if (s.autopilot !== "off") h += `<p class="sub">The autopilot is choosing the visualizer; these are yours for when it's off.</p>`;
+    h += `<h2>Visualizer</h2><div class="list">${s.styles.map(x => `<button class="${x === s.style ? "on" : ""}" ${data({ action: "display", style: x })}>${esc(x)}</button>`).join("")}</div>`;
+    h += `<h2>Colours</h2><div class="list">${s.schemes.map(x => `<button class="${x === s.scheme ? "on" : ""}" ${data({ action: "display", scheme: x })}>${esc(x)}</button>`).join("")}</div>`;
+  } else if (screenTab === "panel") {
+    h += `<p class="sub">${esc(p.state || "")}${p.autopilot ? ` · the autopilot has it: ${esc(p.autopilot)}` : p.idle ? (p.idleLoop ? ` · nothing playing: ${esc(p.idleLoop)}` : " · nothing playing: weather and time") : ""}</p>`;
+    h += `<h2>Shows</h2><div class="chips">${(p.stills || []).map(x => chip(x.name, p.showing === x.id, { action: "panel", content: x.id })).join("")}</div>`;
+    h += `<h2>Loops</h2><div class="chips">${chip("Shuffle", p.shuffle, { action: "panel", shuffle: !p.shuffle })}${(p.loops || []).map(x => chip(x.name, p.showing === x.id, { action: "panel", content: x.id })).join("")}</div>`;
+    h += `<h2>Colours</h2><div class="row"><span class="grow">${p.autopilot ? "The autopilot's colours" : "Own colours"}</span>${sw(p.own, { action: "panel", own: !p.own })}</div>`;
+    if (p.own) h += `<div class="chips">${(p.ownColours || []).map((c, i) => `<div class="sw"><input type="color" data-pcolour="${i}" value="${c}"></div>`).join("")}</div>`;
+    h += slider("Brightness", "brightness", p.brightness, 0, 100, "%", { action: "panel" });
+    h += slider("Speed", "speed", p.speed, 0, 100, "%", { action: "panel" });
+    h += `<div class="row"><span class="grow">Loops follow the tempo</span>${sw(p.followTempo, { action: "panel", followTempo: !p.followTempo })}</div>`;
+    h += `<div class="row"><span class="grow">Standing</span>${sw(p.standing, { action: "panel", standing: !p.standing })}</div>`;
+    h += `<div class="row"><span class="grow">Turn round</span>${sw(p.flipped, { action: "panel", flipped: !p.flipped })}</div>`;
+  } else {
+    h += `<div class="row" style="margin-top:14px"><span class="grow">Visualizer full screen</span>${sw(m.open, { action: "screen", open: !m.open })}</div>`;
+    h += `<h2>Scene</h2><div class="chips">${(m.scenes || []).map(x => chip(x.name, m.scene === x.id, { action: "screen", scene: x.id })).join("")}</div>`;
+  }
+  return h;
+}
+
 function render(s) {
   const np = `<p class="sub" data-np>${esc(s.title ? `${s.title} · ${s.artist}` : s.status)}</p>`;
   let h;
@@ -278,10 +324,7 @@ function render(s) {
       <button class="btn small" style="width:auto" ${data({ action: "sceneDelete", id: sc.id })}>Delete</button></div>`;
     h += `</div><div class="row" style="margin-top:12px"><input type="text" id="sceneName" placeholder="Scene name" class="grow"><button class="btn" id="sceneSave">Save scene</button></div>`;
   } else {
-    h = `<h1>Display</h1>${np}`;
-    if (s.autopilot !== "off") h += `<p class="sub">The autopilot is choosing the visualizer; these are yours for when it's off.</p>`;
-    h += `<h2>Visualizer</h2><div class="list">${s.styles.map(x => `<button class="${x === s.style ? "on" : ""}" ${data({ action: "display", style: x })}>${esc(x)}</button>`).join("")}</div>`;
-    h += `<h2>Colours</h2><div class="list">${s.schemes.map(x => `<button class="${x === s.scheme ? "on" : ""}" ${data({ action: "display", scheme: x })}>${esc(x)}</button>`).join("")}</div>`;
+    h = `<h1>Screens</h1>${np}` + screensTab(s);
   }
   app.innerHTML = h;
 }
@@ -289,6 +332,8 @@ function render(s) {
 app.addEventListener("click", e => {
   const b = e.target.closest("[data-act]");
   if (b) return act(JSON.parse(b.dataset.act));
+  const sc = e.target.closest("[data-screen]");
+  if (sc) { screenTab = sc.dataset.screen; store.set("showScreen", screenTab); shape = ""; return show(state); }
   const p = e.target.closest("[data-pick]");
   if (p) { picked = p.dataset.pick; store.set("showLight", picked); shape = ""; return show(state); }
   const f = state && current(state);
@@ -304,20 +349,25 @@ app.addEventListener("change", e => {
   const t = e.target, f = state && current(state);
   if (t.dataset.key) return act({ ...JSON.parse(t.dataset.base), [t.dataset.key]: +t.value });
   if (t.id === "paletteColour") return act({ action: "autopilot", colour: t.value });
+  if (t.dataset.lane) return act({ action: "pin", lane: t.dataset.lane, value: t.value });
+  if (t.dataset.pcolour !== undefined) { const cs = state.panel.ownColours.slice(); cs[+t.dataset.pcolour] = t.value; return act({ action: "panel", ownColours: cs }); }
   if (t.dataset.colour !== undefined) { const cs = f.look.colours.slice(); cs[+t.dataset.colour] = t.value; return act({ action: "look", id: f.id, source: "own", colours: cs }); }
   if (t.id === "lookName" && t.value.trim()) return act({ action: "look", id: f.id, name: t.value.trim() });
 });
-// Flash is held: on while the finger's down (the Mac lets go by itself after 5 s).
-let flashing = false;
-const flashHeld = on => {
-  if (on === flashing) return;
-  flashing = on;
-  const k = document.getElementById("flashKey");
+// Flash and Strobe are held: on while the finger's down (the Mac lets go by itself after 5 s).
+const holding = { flash: false, strobe: false };
+const held = (what, on) => {
+  if (on === holding[what]) return;
+  holding[what] = on;
+  const k = document.getElementById(what + "Key");
   if (k) k.classList.toggle("lit", on);
-  act({ action: "flash", on });
+  act({ action: what, on });
 };
-app.addEventListener("pointerdown", e => { if (e.target.id === "flashKey") { e.preventDefault(); flashHeld(true); } });
-for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, () => flashHeld(false));
+app.addEventListener("pointerdown", e => {
+  if (e.target.id === "flashKey") { e.preventDefault(); held("flash", true); }
+  if (e.target.id === "strobeKey") { e.preventDefault(); held("strobe", true); }
+});
+for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, () => { held("flash", false); held("strobe", false); });
 
 nav.addEventListener("click", e => {
   const b = e.target.closest("button");

@@ -309,19 +309,28 @@ steps through 240, 480 and native, T the song title, F the frame rate (and the s
 doesn't sleep. Every scene is built and drawn once offscreen in the first seconds, so a first
 switch to one doesn't stall on shader compiles.
 
+### Screens
+
+The Screens page has three tabs: the LMD-9020 (its preview, visualizer and colours), the LED
+panel on Bluetooth, and this Mac's own screen. The panel's protocol, what it shows and its
+first-day checklist are in [tools/showcontrol/panel/README.md](tools/showcontrol/panel/README.md).
+
 ### The Live page
 
-The app opens on **Live**, laid out like a lighting desk, the whole show on one page: what's
-connected (display, each light, TILES), the music (tempo, the moment the autopilot reads, level,
-a lamp on each kick), the desk, the autopilot and the scenes. The other pages (Lights, Display,
-TILES) are for setting things up; **Settings** holds the phone remote, the timing trim and
-"Open at login".
+The app opens on **Live**, laid out like a festival desk, the whole show on one page: what's
+connected (display, panel, each light, TILES), the music (tempo, the moment the autopilot reads,
+level, a lamp on each kick), the desk, the autopilot, a lane per output, the scenes and the hold
+keys. The other pages (Lights, Screens, TILES) are for setting things up; **Settings** holds the
+phone remote, the timing trim and "Open at login". The phone page's Live tab has the same.
 
 - **Master** scales every light's brightness and TILES'.
-- **Blackout** puts every light and TILES out until pressed again; the show keeps running
-  underneath.
+- **Blackout** puts everything out until pressed again: every light, TILES, the LED panel, the
+  display (sent "LMDB" every 100 ms; it goes black until 0.4 s after the last, over Flash) and
+  this Mac's screen. The show keeps running underneath.
 - **Flash** is held: every light, the display's whole screen and TILES (pads and underglow) white
-  at full while the button is down. The display and TILES are told again every 50 ms and let go
+  at full while the button is down.
+- **Strobe** is held: every light white for 50 ms on each beat (counted on from the last kick at
+  the song's tempo), dark between; from a phone it lets go after 5 s. The display and TILES are told again every 50 ms and let go
   by themselves soon after the last, and from a phone it all lets go after 5 s, in case the
   release is lost.
 - **House lights** turns every light warm white (2700 K, each light's own white: the lamp's colour
@@ -335,8 +344,16 @@ TILES) are for setting things up; **Settings** holds the phone remote, the timin
   1.5 s before it no louder than 1.2 times that average, at least 15 s after the last one and
   6 s into the music. On 13 minutes of dance music recorded here it fired 9 times, mostly
   on the drops after breakdowns.
-- **Scenes** are pads: click one to recall the room, **+** saves the room as it is now (every
-  light's look and settings, the display's style) under a name, right-click deletes.
+- **Lanes**: one per output (the display, the LED panel, this Mac's screen, TILES, each light).
+  Each follows the autopilot (or your own settings with it off) until pinned: click it for its
+  looks (a visualizer, a panel show, a screen scene, a TILES animation, a light's preset look, a
+  bulb's style). A pin lies over the autopilot until handed back; **Release all lanes** hands
+  every one back. Pins aren't kept over a restart.
+- **Scenes** are pads that pin lanes: **+** saves the lanes pinned now under a name, a click
+  pins them again (unpinned lanes keep following the autopilot), right-click deletes. They fire
+  **Now**, or on the next **Beat**, **Bar** or **4 bars**, counted in kicks (1, 4, 16: the app
+  doesn't know where a bar starts), with a fallback in time if the kicks stop; a waiting pad
+  blinks. Scenes saved before the desk still recall the room as they did.
 
 ### Lights and Scenes
 

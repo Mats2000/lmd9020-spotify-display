@@ -235,6 +235,17 @@ extension Show {
                  "display": "\(r.display), \(r.scheme)", "tiles": tiles.on ? "\(r.tiles)".capitalized : ""]
             } ?? [:], "autoLook": autoRecipe?.name ?? "", "autoTier": autoTier.rawValue,
             "styles": ["Shuffle"] + styles + ["Off"], "schemes": schemes,
+            "panel": [
+                "found": panel.panel.wanted != nil, "connected": panel.connected, "state": panel.state,
+                "content": panel.content.rawValue, "showing": panel.showing.rawValue, "shuffle": panel.shuffle,
+                "autopilot": panel.autopilot.map { PanelPage.contentNames[$0] ?? "" } ?? "", "idle": panel.idle, "idleLoop": panel.idleLoop.map { PanelPage.contentNames[$0] ?? "" } ?? "",
+                "own": panel.own, "ownColours": panel.ownColours.map(\.hex), "brightness": panel.brightness, "speed": panel.speed,
+                "followTempo": panel.followTempo, "standing": panel.standing, "flipped": panel.flipped,
+                "loops": PanelShow.loops.map { ["id": $0.rawValue, "name": PanelPage.contentNames[$0] ?? ""] },
+                "stills": PanelPage.still.map { ["id": $0.rawValue, "name": PanelPage.contentNames[$0] ?? ""] },
+            ] as [String: Any],
+            "screen": ["open": screenOpen, "scene": screenScene,
+                       "scenes": DisplayPage.screenScenes.map { ["id": $0.0, "name": $0.1] }] as [String: Any],
             "presets": looks.map { ["id": $0.id.uuidString, "name": $0.name] },
             "fixtures": fixtures.map { f in
                 ["id": f.id, "name": f.name, "kind": f.kind.rawValue, "segments": f.segments, "on": f.settings.on,
@@ -243,6 +254,11 @@ extension Show {
                  "colours": (live[f.id] ?? []).map(\.hex)] as [String: Any]
             },
             "scenes": scenes.map { ["id": $0.id.uuidString, "name": $0.name] },
+            "lanes": lanes.map { l in
+                ["id": l.id, "name": l.name, "now": l.now, "pinned": pins[l.id] ?? "", "pinLabel": pinLabel(l) ?? "",
+                 "options": l.options.map { ["v": $0.value, "l": $0.label] }] as [String: Any]
+            },
+            "fireOn": fireOn.rawValue, "pendingScene": pendingScene?.uuidString ?? "", "strobe": strobe,
             "movements": LampLook.Movement.allCases.map(\.rawValue),
             "sources": LampLook.Source.allCases.map(\.rawValue),
             "directions": LampLook.Direction.allCases.map(\.rawValue),
@@ -269,6 +285,14 @@ extension Show {
         case "master": if let v = a["value"] as? Int { master = max(0, min(100, v)) }
         case "blackout": if let on = a["on"] as? Bool { blackout = on }
         case "flash": if let on = a["on"] as? Bool { phoneFlash(on) }
+        case "strobe": if let on = a["on"] as? Bool { phoneStrobe(on) }
+        case "pin":
+            if let lane = a["lane"] as? String, lanes.contains(where: { $0.id == lane }) {
+                let v = a["value"] as? String ?? ""
+                pins[lane] = v.isEmpty ? nil : v
+            }
+        case "releaseAll": pins = [:]
+        case "fireOn": if let v = (a["value"] as? String).flatMap(FireOn.init) { fireOn = v }
         case "house": if let on = a["on"] as? Bool { house = on }
         case "freeze": if let on = a["on"] as? Bool { freeze = on }
         case "impacts": if let on = a["on"] as? Bool { impacts = on }
@@ -276,6 +300,22 @@ extension Show {
         case "display":
             if let s = a["style"] as? String, s == "Shuffle" || s == "Off" || styles.contains(s) { styleName = s }
             if let s = a["scheme"] as? String, schemes.contains(s) { schemeName = s }
+        case "panel":
+            if let c = (a["content"] as? String).flatMap(PanelShow.Content.init) { panel.content = c; panel.shuffle = false }
+            if let v = a["shuffle"] as? Bool { panel.shuffle = v }
+            if let v = a["own"] as? Bool { panel.own = v }
+            if let v = a["ownColours"] as? [String] {
+                let cs = Array(v.compactMap { RGB(hex: $0) }.prefix(6))
+                if !cs.isEmpty { panel.ownColours = cs }
+            }
+            if let v = int("brightness", 0...100) { panel.brightness = v }
+            if let v = int("speed", 0...100) { panel.speed = v }
+            if let v = a["followTempo"] as? Bool { panel.followTempo = v }
+            if let v = a["standing"] as? Bool { panel.standing = v }
+            if let v = a["flipped"] as? Bool { panel.flipped = v }
+        case "screen":
+            if let on = a["open"] as? Bool, on != screenOpen { toggleScreen() }
+            if let v = a["scene"] as? String, DisplayPage.screenScenes.contains(where: { $0.0 == v }) { screenScene = v }
         case "fixture":
             update(id) { f in
                 if let on = a["on"] as? Bool { f.settings.on = on }
@@ -313,7 +353,7 @@ extension Show {
         case "presetDelete": if let p = (a["preset"] as? String).flatMap(UUID.init) { deletePreset(p) }
         case "sameOnAll": sameOnAll(from: id)
         case "sceneSave": saveScene(String((a["name"] as? String ?? "").prefix(40)))
-        case "sceneRecall": if let u = UUID(uuidString: id) { recall(u) }
+        case "sceneRecall": if let u = UUID(uuidString: id) { fire(u) }
         case "sceneDelete": if let u = UUID(uuidString: id) { deleteScene(u) }
         default: break
         }

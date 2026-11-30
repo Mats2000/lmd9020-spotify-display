@@ -53,6 +53,7 @@ window.accent = (s) => scene().accent?.(s);
 window.swell = (s) => { S.note = Math.max(S.note, 0.5 + 0.5 * s); };
 window.impact = () => { S.impact = 1; scene().impact?.(); director.impact(); };
 window.flash = (on) => { S.held = on; };
+window.black = (on) => { S.black = on; };
 window.hit = (x, y) => { S.kick = Math.max(S.kick, 0.8); scene().click?.(x, y); };
 window.song = (title, artist, colours) => {
   if (colours && colours.length) setPalette(colours);
@@ -1131,8 +1132,8 @@ function frame(now) {
   caption.render();
   renderer.setRenderTarget(null);
   postMat.uniforms.t.value = rt.texture;
-  postMat.uniforms.fade.value = fade;
-  postMat.uniforms.flash.value = S.held || S.key ? 1 : S.impact * 0.7;
+  postMat.uniforms.fade.value = S.black ? 0 : fade;  // Blackout: dark, over everything
+  postMat.uniforms.flash.value = S.black ? 0 : S.held || S.key ? 1 : S.impact * 0.7;
   postMat.uniforms.swell.value = S.swell;
   renderer.render(postScene, flat);
 }

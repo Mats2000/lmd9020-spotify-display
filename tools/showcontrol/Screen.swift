@@ -64,6 +64,7 @@ final class ScreenShow: NSObject, WKScriptMessageHandler, NSWindowDelegate {
             ready = true
             apply(settings)
             call("song", song)
+            if blackout { web?.evaluateJavaScript("black(true)", completionHandler: nil) }
         }
         if m["close"] != nil { close() }
         var changed = m
@@ -103,6 +104,11 @@ final class ScreenShow: NSObject, WKScriptMessageHandler, NSWindowDelegate {
         web?.evaluateJavaScript("hit(\(x),\(y))", completionHandler: nil)
     }
     func flash(_ on: Bool) { if ready { web?.evaluateJavaScript("flash(\(on))", completionHandler: nil) } }
+    func black(_ on: Bool) {
+        blackout = on
+        if ready { web?.evaluateJavaScript("black(\(on))", completionHandler: nil) }
+    }
+    private var blackout = false
 
     private func call(_ fn: String, _ args: [Any]) {
         guard ready, let data = try? JSONSerialization.data(withJSONObject: args), let json = String(data: data, encoding: .utf8) else { return }

@@ -16,6 +16,7 @@ final class Rig {
         // light warm white at `houseLevel`, music or not, Lights on or off).
         var blackout = false
         var flash = false
+        var strobe = false  // held: every light white on each beat, dark between
         var house = false
         var houseLevel = 1.0
     }
@@ -226,6 +227,7 @@ final class Rig {
             self.preview.kick(strength)
             let heard = Sync.heard(played)
             if period > 0 { self.lastPeriod = period }
+            self.lastHeard = heard
             self.kickLog?.write(Data(String(format: "%.4f %.4f %.3f %.4f %.4f\n", heard, period, strength, Sync.now, played).utf8))
             self.lastStrength = strength
             var covered = false  // every light already had it, sent ahead
@@ -332,7 +334,7 @@ final class Rig {
     }
 
     private func flash(_ f: Fixture, _ strength: Float) {
-        guard !plan.blackout, !plan.flash, !plan.house else { return }
+        guard !plan.blackout, !plan.flash, !plan.strobe, !plan.house else { return }
         let amount = Double(f.settings.kick) / 100
         // A Matter bulb takes a kick as two commands of a round trip each: closer together than about
         // two round trips and they queue in it, run together (it looks like fading) and fall behind.
@@ -362,7 +364,7 @@ final class Rig {
     func bass(_ strength: Float, played: Double) {
         queue.async {
             self.preview.bass(strength)
-            guard self.plan.lampsOn, !self.plan.blackout, !self.plan.flash, !self.plan.house else { return }
+            guard self.plan.lampsOn, !self.plan.blackout, !self.plan.flash, !self.plan.strobe, !self.plan.house else { return }
             let heard = Sync.heard(played)
             for f in self.plan.fixtures where self.driving.contains(f.id) {
                 let id = f.id, work = { [weak self] in
@@ -410,6 +412,12 @@ final class Rig {
     // the lamp streams them every tick, the bulb gets them once (off with no fade, or white at full).
     // House lights go to each light once as its own white, which it holds.
     enum Override { case black, white, house }
+    // Strobe: lit for 50 ms on each beat, counted on from the last kick at the song's beat.
+    private var lastHeard = 0.0
+    private var strobeLit: Bool {
+        let beat = lastPeriod > 0.25 ? lastPeriod : 0.5
+        return (Sync.now - lastHeard).truncatingRemainder(dividingBy: beat) < 0.05
+    }
     static let houseKelvin = 2700, houseColour = RGB(255, 180, 110)
     private var overridden: [String: Override] = [:]
     private func override(_ f: Fixture, _ o: Override) {
@@ -493,8 +501,8 @@ final class Rig {
                 continue
             }
             if driving.insert(f.id).inserted { start(f) }
-            if plan.blackout || plan.flash || plan.house {
-                override(f, plan.blackout ? .black : plan.flash ? .white : .house)
+            if plan.blackout || plan.flash || plan.strobe || plan.house {
+                override(f, plan.blackout ? .black : plan.flash ? .white : plan.strobe ? (strobeLit ? .white : .black) : .house)
                 continue
             }
             if let was = overridden.removeValue(forKey: f.id) {  // back from an override: the look's colour and level again
