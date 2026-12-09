@@ -116,7 +116,7 @@ nav button.on { color: var(--text); background: var(--panel); }
 <body>
 <div id="app"></div>
 <nav id="nav" hidden>
-  <button data-tab="autopilot">Live</button><button data-tab="lights">Lights</button><button data-tab="scenes">Scenes</button><button data-tab="display">Screens</button>
+
 </nav>
 <script>
 "use strict";
@@ -125,7 +125,10 @@ const store = { get: k => { try { return localStorage.getItem(k) || ""; } catch 
 let key = store.get("showKey"), tab = store.get("showTab") || "autopilot", picked = store.get("showLight");
 let screenTab = store.get("showScreen") || "lmd";
 if (!["lmd", "panel", "mac"].includes(screenTab)) screenTab = "lmd";
-if (!["autopilot", "lights", "scenes", "display"].includes(tab)) tab = "autopilot";
+if (!["home", "autopilot", "lights", "scenes", "display"].includes(tab)) tab = "home";
+// The Mac's mode picks the tabs: House has one (Home), Show the desk and the rest.
+const TABS = { house: [["home", "Home"]], show: [["autopilot", "Live"], ["lights", "Lights"], ["scenes", "Scenes"], ["display", "Screens"]] };
+let navMode = "";
 let state = null, shape = "", busyUntil = 0;
 const app = document.getElementById("app"), nav = document.getElementById("nav");
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -180,12 +183,20 @@ function show(s) {
     return;
   }
   nav.hidden = false;
+  const mode = s.mode === "show" ? "show" : "house";
+  if (!TABS[mode].some(([t]) => t === tab)) { tab = TABS[mode][0][0]; store.set("showTab", tab); }
+  if (mode !== navMode) {
+    navMode = mode;
+    nav.innerHTML = TABS[mode].map(([t, n]) => `<button data-tab="${t}">${n}</button>`).join("");
+    nav.hidden = mode === "house";  // one page: no tabs
+  }
   const f = current(s), l = f && f.look;
   const k = [tab, s.fixtures.map(x => x.id + x.held + x.on + x.name + x.look.name + x.preset).join(), s.presets.map(p => p.id + p.name).join(),
     s.scenes.map(x => x.id).join(), f && [f.id, f.brightness, f.kick, f.bulb].join(), s.autopilot, s.autoLook, s.palette, s.paletteColour,
     (s.macros || []).map(m => m.value).join(), s.tilesOn, s.master, s.blackout, s.flash, s.strobe, s.house, s.freeze, s.impacts,
     JSON.stringify(s.lanes || []), s.fireOn, s.pendingScene, l && JSON.stringify(l, Object.keys(l).sort()), s.style, s.scheme, s.lampsOn,
-    screenTab, JSON.stringify(s.panel || {}), JSON.stringify(s.screen || {})].join("|");
+    screenTab, JSON.stringify(s.panel || {}), JSON.stringify(s.screen || {}), s.mode,
+    s.fixtures.map(x => x.brightness).join()].join("|");
   for (const b of nav.querySelectorAll("button")) b.classList.toggle("on", b.dataset.tab === tab);
   if (k !== shape) { shape = k; render(s); return; }
   for (const x of s.fixtures) for (const el of document.querySelectorAll(`[data-live="${CSS.escape(x.id)}"]`)) el.outerHTML = strip(x.colours, ` data-live="${esc(x.id)}"`);
@@ -311,21 +322,47 @@ function screensTab(s) {
   return h;
 }
 
+// House mode's one page: the room for every day, like the Mac's Home page.
+function homeTab(s) {
+  const p = s.panel || {}, m = s.screen || {};
+  let h = `<div class="desk"><button class="key${s.lampsOn ? " lit" : ""}" ${data({ action: "lamps", on: !s.lampsOn })}>${s.lampsOn ? "Lights on" : "Lights off"}</button>
+    <button class="key${s.house ? " lit" : ""}" ${data({ action: "house", on: !s.house })}>House lights</button>
+    <button class="key span${s.blackout ? " lit" : ""}" ${data({ action: "blackout", on: !s.blackout })}>Blackout</button></div>`;
+  h += slider("Brightness", "value", s.master, 0, 100, "%", { action: "master" });
+  if (s.scenes.length) h += `<h2>Scenes</h2><div class="pads">${s.scenes.map(sc => `<button class="${s.pendingScene === sc.id ? "waiting" : ""}" ${data({ action: "sceneRecall", id: sc.id })}>${esc(sc.name)}</button>`).join("")}</div>`;
+  h += `<h2>Lights</h2>`;
+  if (!s.fixtures.length) h += `<p class="sub">Looking for lights…</p>`;
+  for (const x of s.fixtures) {
+    h += `<div class="row" style="margin-top:12px"><span class="grow">${esc(x.name)}</span>${sw(x.on, { action: "fixture", id: x.id, on: !x.on })}</div>`;
+    h += slider("", "brightness", x.brightness, 0, 100, "%", { action: "fixture", id: x.id });
+  }
+  h += `<h2>Screens</h2>`;
+  h += `<div class="row"><span class="grow">LMD-9020 visualizer</span>${sw(s.style !== "Off", { action: "display", style: s.style !== "Off" ? "Off" : "Shuffle" })}</div>`;
+  h += `<div class="row" style="margin-top:10px"><span class="grow">This Mac's screen</span>${sw(m.open, { action: "screen", open: !m.open })}</div>`;
+  h += `<p class="sub" style="margin-top:16px">LED panel</p><div class="chips">${[["neon", "Neon"], ["plasma", "Plasma"], ["rise", "Rise"], ["fire", "Fire"], ["elevator", "Elevator"], ["bars", "Bars"]].map(([k, n]) => chip(n, p.showing === k && !p.shuffle, { action: "panel", content: k })).join("")}
+    ${chip("Shuffle", p.shuffle, { action: "panel", shuffle: !p.shuffle })}${chip("Off", p.showing === "off", { action: "panel", content: "off" })}</div>`;
+  h += slider("Panel brightness", "brightness", p.brightness, 0, 100, "%", { action: "panel" });
+  return h;
+}
+
 function render(s) {
   const np = `<p class="sub" data-np>${esc(s.title ? `${s.title} · ${s.artist}` : s.status)}</p>`;
   let h;
-  if (tab === "autopilot") {
-    h = `<h1>Live</h1>${np}` + autopilotTab(s);
+  const modes = `<div class="chips" style="margin-top:10px">${chip("House", s.mode !== "show", { action: "mode", value: "house" })}${chip("Show", s.mode === "show", { action: "mode", value: "show" })}</div>`;
+  if (tab === "home") {
+    h = `<h1>Home</h1>${np}${modes}` + homeTab(s);
+  } else if (tab === "autopilot") {
+    h = `<h1>Live</h1>${np}${modes}` + autopilotTab(s);
   } else if (tab === "lights") {
-    h = `<h1>Lights</h1>${np}<div class="row" style="margin:14px 0 18px"><span class="grow">Lights follow the music</span>${sw(s.lampsOn, { action: "lamps", on: !s.lampsOn })}</div>` + lightsTab(s);
+    h = `<h1>Lights</h1>${np}${modes}<div class="row" style="margin:14px 0 18px"><span class="grow">Lights follow the music</span>${sw(s.lampsOn, { action: "lamps", on: !s.lampsOn })}</div>` + lightsTab(s);
   } else if (tab === "scenes") {
-    h = `<h1>Scenes</h1>${np}<div class="list">`;
+    h = `<h1>Scenes</h1>${np}${modes}<div class="list">`;
     if (!s.scenes.length) h += `<p class="sub">None yet. Set the lights up, then save the room here.</p>`;
     for (const sc of s.scenes) h += `<div class="row"><button class="grow" ${data({ action: "sceneRecall", id: sc.id })}>${esc(sc.name)}</button>
       <button class="btn small" style="width:auto" ${data({ action: "sceneDelete", id: sc.id })}>Delete</button></div>`;
     h += `</div><div class="row" style="margin-top:12px"><input type="text" id="sceneName" placeholder="Scene name" class="grow"><button class="btn" id="sceneSave">Save scene</button></div>`;
   } else {
-    h = `<h1>Screens</h1>${np}` + screensTab(s);
+    h = `<h1>Screens</h1>${np}${modes}` + screensTab(s);
   }
   app.innerHTML = h;
 }

@@ -220,7 +220,7 @@ extension Show {
              "rhythmHigh": l.rhythmHigh, "direction": l.direction.rawValue, "bySong": l.bySong]
         }
         return [
-            "title": title, "artist": artist, "status": status,
+            "title": title, "artist": artist, "status": status, "mode": mode.rawValue,
             "lampsOn": lampsOn, "style": styleName, "scheme": schemeName,
             "autopilot": autopilot?.rawValue ?? "off", "palette": palette?.rawValue ?? "", "paletteColour": paletteColour.hex,
             "macros": autopilot.map { s in
@@ -271,6 +271,7 @@ extension Show {
         func int(_ k: String, _ r: ClosedRange<Int>) -> Int? { (a[k] as? Int).map { max(r.lowerBound, min(r.upperBound, $0)) } }
         switch a["action"] as? String {
         case "lamps": if let on = a["on"] as? Bool { lampsOn = on }
+        case "mode": if let v = (a["value"] as? String).flatMap(Mode.init) { mode = v }
         case "autopilot":
             if let s = a["style"] as? String { autopilot = Autopilot.Style(rawValue: s) }
             if let c = (a["colour"] as? String).flatMap(RGB.init(hex:)) { paletteColour = c }
