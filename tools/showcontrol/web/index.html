@@ -299,6 +299,7 @@ function screensTab(s) {
     h += `<h2>Colours</h2><div class="row"><span class="grow">${p.autopilot ? "The autopilot's colours" : "Own colours"}</span>${sw(p.own, { action: "panel", own: !p.own })}</div>`;
     if (p.own) h += `<div class="chips">${(p.ownColours || []).map((c, i) => `<div class="sw"><input type="color" data-pcolour="${i}" value="${c}"></div>`).join("")}</div>`;
     h += slider("Brightness", "brightness", p.brightness, 0, 100, "%", { action: "panel" });
+    h += slider("Kick", "kick", p.kick, 0, 100, "%", { action: "panel" });
     h += slider("Speed", "speed", p.speed, 0, 100, "%", { action: "panel" });
     h += `<div class="row"><span class="grow">Loops follow the tempo</span>${sw(p.followTempo, { action: "panel", followTempo: !p.followTempo })}</div>`;
     h += `<div class="row"><span class="grow">Standing</span>${sw(p.standing, { action: "panel", standing: !p.standing })}</div>`;

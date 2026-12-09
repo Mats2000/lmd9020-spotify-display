@@ -17,6 +17,12 @@ void lmd_demo_set_playing(int playing, int paused);
 void lmd_demo_render(const uint8_t* bands16, const int8_t* wave64, uint8_t beat, int active, int style, int scheme, uint32_t ms, int hour, int minute,
                      int wday, int mon, int mday, uint8_t* out);
 
+// DMX on a serial port (DMX.swift): the controls Swift can't reach (variadic ioctl).
+#include <sys/ioctl.h>
+#include <IOKit/serial/ioss.h>
+static inline int dmx_speed(int fd, unsigned long speed) { speed_t s = (speed_t)speed; return ioctl(fd, IOSSIOSPEED, &s); }
+static inline int dmx_break(int fd, int on) { return ioctl(fd, on ? TIOCSBRK : TIOCCBRK); }
+
 #ifdef __cplusplus
 }
 #endif

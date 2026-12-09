@@ -11,6 +11,7 @@ struct RootView: View {
             Rectangle().fill(Sentia.line).frame(width: 1)
             Group {
                 switch show.page {
+                case .home: HousePage(show: show)
                 case .live: LivePage(show: show)
                 case .lights: LightsPage(show: show)
                 case .display: DisplayPage(show: show)
@@ -34,7 +35,12 @@ struct Sidebar: View {
                 Text("by Sentia").font(.soraLight(12)).foregroundColor(Sentia.ink2)
             }
             .padding(.top, 44).padding(.bottom, 32)
-            ForEach(Show.Page.allCases, id: \.self) { p in
+            HStack(spacing: 6) {
+                Chip(title: "House", chosen: show.mode == .house, width: 86) { show.mode = .house }
+                Chip(title: "Show", chosen: show.mode == .show, width: 86) { show.mode = .show }
+            }
+            .padding(.bottom, 18)
+            ForEach(show.pages, id: \.self) { p in
                 let soon = false
                 ListRow(title: p.rawValue, chosen: show.page == p, trailing: {
                     if soon { Text("soon").font(.sora(10.5)).foregroundColor(Sentia.ink2.opacity(0.7)) }
@@ -254,7 +260,11 @@ struct PanelPage: View {
         .text: "Your own words running along it.",
         .off: "Dark.",
     ]
-    static let still: [PanelShow.Content] = [.title, .colours, .bars, .text, .off]
+    static let idleNames: [PanelShow.IdlePage: String] = [
+        .clock: "the time", .meal: "a meal", .date: "the date", .sky: "the sky", .highLow: "the high and low", .rain: "the rain chance",
+        .sun: "sunrise or sunset", .moon: "the moon", .air: "air and UV", .last: "the last song", .event: "your next event", .countdown: "your countdown",
+    ]
+    static let still: [PanelShow.Content] = [.colours, .bars, .text, .off]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 34) {
@@ -370,6 +380,8 @@ struct PanelPage: View {
                     .font(.soraLight(11)).foregroundColor(Sentia.ink2)
             }
             SentiaSlider(label: "Brightness", low: .constant(0), high: $panel.brightness, bounds: 0...100, range: false, unit: "%")
+            SentiaSlider(label: "Kick", low: .constant(0), high: $panel.kickDepth, bounds: 0...100, range: false, unit: "%")
+                .help("How far the panel dips between kicks; each kick brings it back to full.")
             SentiaSlider(label: "Speed", low: .constant(0), high: $panel.speed, bounds: 0...100, range: false, unit: "%")
             SentiaToggle(title: "Loops follow the tempo", on: $panel.followTempo)
             HStack(spacing: 22) {
@@ -379,10 +391,21 @@ struct PanelPage: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 SentiaToggle(title: "Weather and time when nothing plays", on: $panel.idleInfo)
-                Text(panel.idle ? (panel.idleLoop.map { "Nothing playing: \(Self.contentNames[$0] ?? "") takes its turn, then the weather again." }
-                                   ?? "Nothing playing: Atlanta\(panel.weather.map { " \($0.temp)°" } ?? ""), the time, the date, the sky, today's high and low, then a loop.")
-                     : "After 20 s of quiet: Atlanta's weather, the time, the date and today's high and low (20 s each), then a loop for a minute, by turns.")
+                Text(panel.idle ? (panel.idleLoop.map { "Nothing playing: \(Self.contentNames[$0] ?? "") takes its turn, then the pages again." }
+                                   ?? "Nothing playing: showing \(Self.idleNames[panel.idlePage] ?? "")\(panel.weather.map { ", Atlanta \($0.temp)°" } ?? "").")
+                     : "After 20 s of quiet, by turns: the time and temperature, a meal (milk, ramen or martinis by the hour), the date, the sky, the high and low, rain, sunrise or sunset, the moon, air and UV, your next event, your countdown; then a loop for a minute.")
                     .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Text("Countdown").font(.sora(12)).foregroundColor(Sentia.ink2)
+                    DatePicker("", selection: Binding(get: { panel.countdownDate ?? Date().addingTimeInterval(7 * 86_400) },
+                                                      set: { panel.countdownDate = $0 }), displayedComponents: .date)
+                        .labelsHidden().frame(width: 120)
+                    TextField("to what (a show, a trip)", text: $panel.countdownLabel)
+                        .textFieldStyle(.plain).font(.sora(13))
+                        .padding(.horizontal, 10).frame(height: 30)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                    if panel.countdownDate != nil { Chip(title: "Clear", chosen: false) { panel.countdownDate = nil; panel.countdownLabel = "" } }
+                }
             }
         }
     }
@@ -397,6 +420,10 @@ struct PanelPage: View {
                     .padding(.horizontal, 10).frame(height: 32)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
                 Chip(title: "Send", chosen: false) { panel.sendRaw(raw) }
+            }
+            if panel.panel.ux {
+                SentiaToggle(title: "Pack pictures (faster; turn off if the panel shows garbage)", on: $panel.pack)
+                SentiaToggle(title: "Fast sending (turn off if frames tear or drop)", on: $panel.fast)
             }
             ForEach(Array(panel.lines.enumerated()), id: \.offset) { _, l in
                 Text(l).font(.soraLight(10.5)).foregroundColor(Sentia.ink2).lineLimit(1).truncationMode(.middle)
@@ -491,7 +518,13 @@ struct LightsPage: View {
                 HStack(alignment: .lastTextBaseline) {
                     PageHeader(title: "Lights")
                     Spacer()
+                    AddDMXButton(show: show)
                     SentiaToggle(title: show.lampsOn ? "Lights follow the music" : "Lights off", on: $show.lampsOn)
+                }
+                if !show.dmxLights.isEmpty || show.dmxPort != nil {
+                    Text(show.dmxPort.map { "DMX: ENTTEC Open DMX on \($0), sending 40 times a second." }
+                         ?? "DMX: plug in the ENTTEC Open DMX; Show Control finds it by itself.")
+                        .font(.soraLight(11)).foregroundColor(Sentia.ink2).padding(.top, -14).padding(.bottom, 18)
                 }
                 if show.fixtures.isEmpty {
                     Text("Looking for lights…").font(.soraLight(12)).foregroundColor(Sentia.ink2)
@@ -517,10 +550,14 @@ struct LightsPage: View {
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(f.name).font(.sora(16))
-                        Text(f.kind == .govee ? "Govee · \(f.segments) segments · \(f.address)" : "Matter light").font(.soraLight(11)).foregroundColor(Sentia.ink2)
+                        Text(f.kind == .govee ? "Govee · \(f.segments) segments · \(f.address)" : f.kind == .dmx ? "DMX light" : "Matter light")
+                            .font(.soraLight(11)).foregroundColor(Sentia.ink2)
                     }
                     Spacer()
-                    if f.held {
+                    if f.kind == .dmx {
+                        Chip(title: "Remove", chosen: false) { show.removeDMX(f.id) }
+                        SentiaToggle(title: "", on: Binding(get: { f.settings.on }, set: { v in show.update(f.id) { $0.settings.on = v } }))
+                    } else if f.held {
                         Chip(title: "Take back", chosen: false) { show.takeBack(f.id) }
                     } else {
                         Chip(title: "Hand to Alexa", chosen: false) { show.hold(f.id) }
@@ -531,6 +568,25 @@ struct LightsPage: View {
                     Text("Alexa has it. The show leaves it alone until you take it back.").font(.soraLight(12.5)).foregroundColor(Sentia.ink2)
                 } else {
                     if f.kind == .matter { bulbStyle(f) }
+                    if f.kind == .dmx { DMXSettings(show: show, id: f.id) }
+                    if f.kind != .matter {
+                        let leaders = show.fixtures.filter { $0.id != f.id && $0.kind != .matter && $0.settings.mirror == nil }
+                        if !leaders.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                SectionLabel(text: "Mirror")
+                                HStack(spacing: 8) {
+                                    Chip(title: "Its own look", chosen: f.settings.mirror == nil) { show.update(f.id) { $0.settings.mirror = nil } }
+                                    ForEach(leaders) { l in
+                                        Chip(title: l.name, chosen: f.settings.mirror == l.id) { show.update(f.id) { $0.settings.mirror = l.id } }
+                                    }
+                                }
+                                if let m = f.settings.mirror, let l = show.fixtures.first(where: { $0.id == m }) {
+                                    Text("Shows exactly what \(l.name) shows, stretched to its own segments; its look below waits until it's its own again.")
+                                        .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 26) {
                         SentiaSlider(label: "Brightness", low: .constant(0), high: setting(\.brightness), bounds: 0...100, range: false, unit: "%")
                         if f.kind != .matter || f.settings.bulbStyle != .wash && f.settings.bulbStyle != .drift {
@@ -653,6 +709,94 @@ struct LightsPage: View {
 }
 
 // A light in the row at the top: its name, its colours now, and whether it's in the show.
+// A DMX light's own settings: its name, where it starts, and its channel layout.
+struct DMXSettings: View {
+    @ObservedObject var show: Show
+    let id: String
+    @State private var custom = ""
+
+    var body: some View {
+        let light = show.dmxLights.first { "dmx:" + $0.id == id }
+        VStack(alignment: .leading, spacing: 12) {
+            if let l = light {
+                HStack(spacing: 10) {
+                    TextField("Name", text: Binding(get: { l.name }, set: { v in show.updateDMX(id) { $0.name = String(v.prefix(40)) } }))
+                        .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 160, height: 30)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                    Text("Address").font(.sora(12)).foregroundColor(Sentia.ink2)
+                    Stepper(value: Binding(get: { l.address }, set: { v in show.updateDMX(id) { $0.address = max(1, min(512, v)) } }), in: 1...512) {
+                        Text("\(l.address)").font(.sora(13)).frame(width: 34, alignment: .trailing)
+                    }
+                    Text("to \(l.address + max(0, l.channels.count - 1))").font(.soraLight(11)).foregroundColor(Sentia.ink2)
+                }
+                DMXLayoutPicker(layout: Binding(get: { l.layout }, set: { v in show.updateDMX(id) { $0.layout = v } }))
+            }
+        }
+    }
+}
+
+// The channel layouts to pick from, or your own order in letters.
+struct DMXLayoutPicker: View {
+    @Binding var layout: String
+    @State private var own = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel(text: "Channels")
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), alignment: .leading, spacing: 6) {
+                ForEach(DMXLight.layouts, id: \.0) { code, name in
+                    Chip(title: name, chosen: layout == code) { layout = code }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("Your own, e.g. XDRGBWS", text: $own, onCommit: { if !own.isEmpty { layout = own.uppercased() } })
+                    .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 190, height: 30)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                Chip(title: "Use", chosen: !DMXLight.layouts.contains { $0.0 == layout }) { if !own.isEmpty { layout = own.uppercased() } }
+            }
+            Text("Now: \(layout). Letters, one a channel: D dimmer, R G B W colours, A amber and U UV (left off), S strobe rate, F always full, X unused.")
+                .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// Adding a DMX light: a name, its start address, its channel layout.
+struct AddDMXButton: View {
+    @ObservedObject var show: Show
+    @State private var open = false
+    @State private var name = ""
+    @State private var address = 1
+    @State private var layout = "DRGB"
+
+    var body: some View {
+        Chip(title: "Add DMX light", chosen: false) {
+            address = (show.dmxLights.map { $0.address + $0.channels.count }.max() ?? 1)
+            open = true
+        }
+        .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("A DMX light").font(.sora(15))
+                TextField("Name (Left par)", text: $name)
+                    .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(height: 30)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                Stepper(value: $address, in: 1...512) { Text("Start address \(address)").font(.sora(13)) }
+                DMXLayoutPicker(layout: $layout)
+                HStack {
+                    Spacer()
+                    Chip(title: "Add", chosen: true) {
+                        show.addDMX(name: name, address: address, layout: layout)
+                        (name, open) = ("", false)
+                    }
+                }
+            }
+            .padding(18)
+            .frame(width: 360)
+            .background(Sentia.ink)
+            .foregroundColor(Sentia.inkLight)
+        }
+    }
+}
+
 struct LightTab: View {
     @ObservedObject var show: Show
     let fixture: Fixture

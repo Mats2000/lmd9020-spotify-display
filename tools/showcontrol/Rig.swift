@@ -33,6 +33,8 @@ final class Rig {
     }
 
     let govee = GoveeLamps()
+    let dmx = DMXOut()
+    private let dmxOwn = 0.03  // a DMX frame (25 ms) and the USB
     let matter = MatterLights()
     let tiles = TilesLink()
     let launchkey = LaunchkeyLink()
@@ -176,6 +178,7 @@ final class Rig {
             switch f.kind {
             case .govee: self.govee.release(f.address)
             case .matter: self.matter.release(f.address)
+            case .dmx: self.dmx.blank(f.id)
             }
         }
     }
@@ -187,12 +190,30 @@ final class Rig {
         queue.sync {
             launchkey.release()
             govee.stopAll()
+            dmx.blackout()
             driving.removeAll()
         }
         matter.stop()  // the helper puts the Matter lights back as it exits
     }
 
-    private func own(_ f: Fixture) -> Double { f.kind == .govee ? goveeOwn : matter.own(f.address) }
+    // A frame of one length as another: each new segment the colour under it.
+    static func stretch(_ c: [RGB], to n: Int) -> [RGB] {
+        guard !c.isEmpty, n > 0 else { return [RGB](repeating: .black, count: max(n, 0)) }
+        return (0..<n).map { c[min(c.count - 1, $0 * c.count / n)] }
+    }
+    // A light mirroring a leader that's lit: the leader's frames drive it, not its own look.
+    private func mirroring(_ f: Fixture) -> Bool {
+        guard let id = f.settings.mirror, id != f.id, f.kind != .matter else { return false }
+        return plan.fixtures.contains { $0.id == id && driving.contains(id) }
+    }
+
+    private func own(_ f: Fixture) -> Double {
+        switch f.kind {
+        case .govee: return goveeOwn
+        case .dmx: return dmxOwn
+        case .matter: return matter.own(f.address)
+        }
+    }
 
     private func palette(for l: LampLook) -> [RGB] {
         switch l.source {
@@ -282,7 +303,7 @@ final class Rig {
             let g = Guess(at: at, sent: sendingAhead && plan.lampsOn, id: guessID)
             guesses.append(g)
             guard g.sent else { continue }
-            for f in plan.fixtures where driving.contains(f.id) {
+            for f in plan.fixtures where driving.contains(f.id) && !mirroring(f) {
                 let wait = at - own(f) - spare - Sync.now
                 guard wait > 0.005 else { continue }
                 let id = f.id
@@ -321,7 +342,7 @@ final class Rig {
     // A kick heard at `heard`: each light flashed as close to it as its own delay allows.
     private func flashAll(_ strength: Float, heard: Double) {
         guard plan.lampsOn else { return }
-        for f in plan.fixtures where driving.contains(f.id) {
+        for f in plan.fixtures where driving.contains(f.id) && !mirroring(f) {
             let wait = heard - own(f) - Sync.now
             if f.kind == .govee { lateLamp += (max(0, -wait) - lateLamp) * 0.2 } else { lateBulb += (max(0, -wait) - lateBulb) * 0.2 }
             let id = f.id
@@ -343,7 +364,7 @@ final class Rig {
         e.kick(strength, amount: amount)
         kickedAt[f.id] = Date()
         switch f.kind {
-        case .govee:
+        case .govee, .dmx:
             lastKickFrame = Date()
             send(f, e.frame(dt: 0, energy: energy))
         case .matter:
@@ -366,10 +387,10 @@ final class Rig {
             self.preview.bass(strength)
             guard self.plan.lampsOn, !self.plan.blackout, !self.plan.flash, !self.plan.strobe, !self.plan.house else { return }
             let heard = Sync.heard(played)
-            for f in self.plan.fixtures where self.driving.contains(f.id) {
+            for f in self.plan.fixtures where self.driving.contains(f.id) && !self.mirroring(f) {
                 let id = f.id, work = { [weak self] in
                     guard let self, let f = self.plan.fixtures.first(where: { $0.id == id }), self.driving.contains(id) else { return }
-                    if f.kind == .govee { self.engine(for: f).bass(strength) } else { self.swell(f, strength) }
+                    if f.kind != .matter { self.engine(for: f).bass(strength) } else { self.swell(f, strength) }
                 }
                 let wait = heard - self.own(f) - Sync.now
                 if wait <= 0.003 { work() } else { self.queue.asyncAfter(deadline: .now() + wait, execute: work) }
@@ -404,7 +425,14 @@ final class Rig {
 
     private func send(_ f: Fixture, _ frame: [RGB], raw: Bool = false) {
         let colours = raw ? frame : frame.map { $0.scaled(Double(f.settings.brightness) / 100) }
-        govee.show(colours, to: f.address)
+        put(f, colours)
+        // Lights mirroring this one show the same, stretched to their own segments.
+        for m in plan.fixtures where m.settings.mirror == f.id && m.id != f.id && driving.contains(m.id) && m.kind != .matter {
+            put(m, Self.stretch(colours, to: m.kind == .govee ? m.segments : 1))
+        }
+    }
+    private func put(_ f: Fixture, _ colours: [RGB]) {
+        if f.kind == .dmx { dmx.show(colours.first ?? .black, id: f.id) } else { govee.show(colours, to: f.address) }
         live[f.id] = colours
     }
 
@@ -430,6 +458,9 @@ final class Rig {
             govee.house(f.address, on: true, kelvin: Self.houseKelvin, level: Int((level * 100).rounded()))
             houseSent[f.id] = level
             live[f.id] = [RGB](repeating: Self.houseColour.scaled(level), count: f.segments)
+        case (.dmx, _):
+            let c = o == .white ? RGB(255, 255, 255) : o == .black ? .black : Self.houseColour.scaled(level)
+            send(f, [c], raw: true)
         case (.govee, _):
             if was == .house { govee.house(f.address, on: false) }
             let c = o == .white ? RGB(255, 255, 255) : .black
@@ -453,6 +484,7 @@ final class Rig {
         switch f.kind {
         case .govee: govee.start(f.address)
         case .matter: matter.save(f.address)
+        case .dmx: break
         }
         lastStep[f.id] = -1
     }
@@ -461,6 +493,7 @@ final class Rig {
         switch f.kind {
         case .govee: govee.stop(f.address)
         case .matter: matter.restore(f.address)
+        case .dmx: dmx.blank(f.id)
         }
         live[f.id] = nil
         overridden[f.id] = nil
@@ -470,6 +503,7 @@ final class Rig {
     private func tick() {
         let now = Date(), dt = now.timeIntervalSince(lastTick)
         lastTick = now
+        dmx.strobing = plan.strobe && !plan.blackout
         let r = analyzer.reading
         quietFor = r.playing ? 0 : quietFor + dt
         let loud = r.playing ? Double(r.bands.reduce(0) { $0 + Int($1) }) / Double(255 * r.bands.count) : 0
@@ -511,6 +545,7 @@ final class Rig {
                 matterLevel[f.id] = nil
                 lastStep[f.id] = -1
             }
+            if mirroring(f) { continue }  // its leader's frames drive it
             let e = engine(for: f), l = f.settings.look
             e.look = l
             e.palette = palette(for: l)
@@ -520,7 +555,7 @@ final class Rig {
             e.sub = sub
             let struck = now.timeIntervalSince(impactAt)
             if struck < 0.45 {
-                if f.kind == .govee {
+                if f.kind != .matter {
                     let w = lightning(struck), frame = e.frame(dt: dt, energy: energy).map { $0.scaled(Double(f.settings.brightness) / 100) }
                     send(f, frame.map { RGB.mix($0, RGB(255, 255, 255), w) }, raw: true)
                 } else {
@@ -534,6 +569,9 @@ final class Rig {
                 // Right after a kick's own frame, this one waits: more than the lamp takes would queue in it.
                 guard now.timeIntervalSince(lastKickFrame) > 0.025 else { continue }
                 Sync.later(own: goveeOwn) { [weak self] in self?.send(f, frame) }
+            case .dmx:
+                let frame = e.frame(dt: dt, energy: energy)
+                Sync.later(own: dmxOwn) { [weak self] in self?.queue.async { self?.send(f, frame) } }
             case .matter:
                 tickMatter(f, e, now: now, dt: dt)
             }

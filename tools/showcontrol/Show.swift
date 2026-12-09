@@ -10,7 +10,16 @@ let schemes = ["Cover Colours", "Sentia", "Ice", "Amber", "Soft Club"]  // Colou
 let oneColourScheme = "One Colour"  // the display's scheme 5, in Show.paletteColour
 
 final class Show: ObservableObject {
-    enum Page: String, CaseIterable { case live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", settings = "Settings" }
+    enum Page: String, CaseIterable { case home = "Home", live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", settings = "Settings" }
+    // House: one calm page for every day (Home) and Settings. Show: the desk and every setting.
+    enum Mode: String, CaseIterable { case house, show }
+    @Published var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .house {
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: "mode")
+            if !pages.contains(page) { page = pages[0] }
+        }
+    }
+    var pages: [Page] { mode == .house ? [.home, .settings] : [.live, .lights, .display, .tiles, .settings] }
 
     @Published var page: Page = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .live {
         didSet { UserDefaults.standard.set(page.rawValue, forKey: "page"); wantFrames(); previewTimer() }
@@ -205,6 +214,33 @@ final class Show: ObservableObject {
     @Published var autoTier = Autopilot.Tier.groove
     let pilot: Autopilot
     @Published var tilesName: String?
+    // DMX lights through the ENTTEC Open DMX (DMX.swift), set up by hand and kept with the venue.
+    @Published var dmxLights: [DMXLight] = [] {
+        didSet {
+            venue.dmx = dmxLights
+            VenueStore.save(venue)
+            rig.dmx.lights = Dictionary(uniqueKeysWithValues: dmxLights.map { ("dmx:" + $0.id, $0) })
+            for l in dmxLights where fixtures.contains(where: { $0.id == "dmx:" + l.id && $0.name != l.name }) {
+                update("dmx:" + l.id) { $0.name = l.name }
+            }
+            refreshFixtures()
+        }
+    }
+    @Published var dmxPort: String?  // the interface, while it's plugged in
+    func addDMX(name: String, address: Int, layout: String) {
+        let l = DMXLight(name: name.isEmpty ? "DMX \(dmxLights.count + 1)" : String(name.prefix(40)), address: max(1, min(512, address)), layout: layout)
+        dmxLights.append(l)
+        selected = "dmx:" + l.id
+    }
+    func updateDMX(_ id: String, _ change: (inout DMXLight) -> Void) {
+        guard let k = dmxLights.firstIndex(where: { "dmx:" + $0.id == id }) else { return }
+        change(&dmxLights[k])
+    }
+    func removeDMX(_ id: String) {
+        dmxLights.removeAll { "dmx:" + $0.id == id }
+        venue.fixtures[id] = nil
+        venue.names[id] = nil
+    }
     @Published var launchkeyName: String?
     @Published var launchkeyOn = UserDefaults.standard.object(forKey: "launchkey") as? Bool ?? true {
         didSet { rig.launchkey.enabled = launchkeyOn }
@@ -406,6 +442,8 @@ final class Show: ObservableObject {
         rig = Rig(analyzer: analyzer)
         analyzer.onKick = { [weak self] s, played, period in
             if screen.wanted { Sync.later(own: screenOwn) { DispatchQueue.main.async { screen.kick(s) } } }
+            // The panel's brightness lands between two frames: up to one late, so it's sent ahead.
+            Sync.later(own: 0.09) { DispatchQueue.main.async { self?.panel.kick(s) } }
             self?.analyzer.sendKick()
             Sync.later(own: 0.05) { DispatchQueue.main.async { self?.sceneKick() } }
             self?.rig.kick(s, played: played, period: period)
@@ -462,6 +500,9 @@ final class Show: ObservableObject {
             self.applyAutopilot()
         }
         rig.tiles.set(tiles)
+        if !pages.contains(page) { page = pages[0] }
+        dmxLights = venue.dmx ?? []
+        rig.dmx.lights = Dictionary(uniqueKeysWithValues: dmxLights.map { ("dmx:" + $0.id, $0) })
         rig.govee.onFound = { [weak self] in self?.refreshFixtures() }
         watcher.onNewTrack = { [weak self] track, image in
             guard let self else { return }
@@ -529,8 +570,8 @@ final class Show: ObservableObject {
     // bars) that suit its display style, by the look and the song.
     static func panelShow(for r: Autopilot.Recipe, song: String) -> PanelShow.Content {
         let pools: [String: [PanelShow.Content]] = [
-            "Lava": [.plasma, .fire, .ripple, .colours], "Fractal": [.tunnel, .helix, .ripple, .title],
-            "Classic Glow": [.rise, .neon, .drip, .title], "Spectrum": [.sweep, .bars, .checker, .drip],
+            "Lava": [.plasma, .fire, .ripple, .colours], "Fractal": [.tunnel, .helix, .ripple],
+            "Classic Glow": [.rise, .neon, .drip], "Spectrum": [.sweep, .bars, .checker, .drip],
             "Pulse Halo": [.ripple, .tunnel, .warp, .elevator], "Rave": [.warp, .checker, .number, .fire, .lightning, .bars],
         ]
         let pool = pools[r.display] ?? PanelShow.loops
@@ -590,7 +631,7 @@ final class Show: ObservableObject {
     // Capture only while Spotify plays and something wants the music, so macOS's recording
     // indicator goes away with it; a short grace keeps it through track changes and quick pauses.
     private var quietSince: Date?
-    private var starting = false
+    private var starting = false, startingSince = Date()
 
     private func update() {
         sleptPolls = asleep ? sleptPolls + 1 : 0
@@ -620,6 +661,7 @@ final class Show: ObservableObject {
         wantFrames()
         speakerMs = Int(Sync.speakerDelay * 1000)
         if tilesName != rig.tiles.name { tilesName = rig.tiles.name }
+        if dmxPort != rig.dmx.port { dmxPort = rig.dmx.port }
         if launchkeyName != rig.launchkey.name { launchkeyName = rig.launchkey.name }
         deskSync()  // what the window or the phone changed, on the desk pads within a second
         openAtLogin = SMAppService.mainApp.status == .enabled
@@ -631,12 +673,18 @@ final class Show: ObservableObject {
         if needsPermission { status = "Needs permission to record system audio" }
         else if asleep { status = "Asleep until Spotify plays" }
         else if r.playing { status = "Listening to Spotify" }
+        else if starting && Date().timeIntervalSince(startingSince) > 6 {
+            // macOS holds the capture while it asks (often behind other windows), and an app rebuilt
+            // with a new signature can lose its permission.
+            status = "Waiting on macOS: allow Show Control under Privacy & Security → Screen & System Audio Recording"
+        }
         else { status = watcher.paused ? "Spotify is paused" : (watcher.playing ? "Starting…" : "Spotify is quiet") }
     }
 
     private func startCapture() {
         guard !capture.running, !starting else { return }
         starting = true
+        startingSince = Date()
         Task {
             defer { Task { @MainActor in self.starting = false } }
             do {
@@ -741,6 +789,7 @@ final class Show: ObservableObject {
             Fixture(id: "govee:\(ip)", name: "Govee \(lamp.model)", kind: .govee, segments: lamp.segments)
         }
         found += rig.matter.names.map { Fixture(id: "matter:\($0)", name: $0, kind: .matter, segments: 1) }
+        found += dmxLights.map { Fixture(id: "dmx:" + $0.id, name: $0.name, kind: .dmx, segments: 1) }
         found.sort { ($0.kind.rawValue, $0.name) < ($1.kind.rawValue, $1.name) }
         for k in found.indices {
             let id = found[k].id

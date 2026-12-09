@@ -355,6 +355,22 @@ phone remote, the timing trim and "Open at login". The phone page's Live tab has
   doesn't know where a bar starts), with a fallback in time if the kicks stop; a waiting pad
   blinks. Scenes saved before the desk still recall the room as they did.
 
+### DMX lights
+
+Show Control drives DMX pars, strobes and dimmers through an **ENTTEC Open DMX USB**. It is a
+plain FTDI serial chip, so the app makes the signal itself (DMX.swift), about 40 times a second:
+a break, a mark, then the start code and 512 channels at 250 kbaud, 8N2. It finds the interface
+by the chip's maker (FTDI, 0403), so it never takes another USB serial port (the display's
+ESP32 is one too), and looks for it again every 2 s while it's unplugged.
+
+DMX lights are set up by hand: Lights → **Add DMX light**, with a name, a start address and a
+channel layout (RGB, Dimmer + RGB, RGBW, Dimmer + RGBW, either with a strobe channel, Dimmer
+only, Strobe as intensity + rate), or your own order in letters: D dimmer, R G B W colours, A
+amber and U UV (left off), S strobe rate, F always full, X unused. They are kept with the venue.
+Each plays like the Govee lamp, one colour: its own look, kick and brightness, Blackout, Flash,
+House lights and the master; with a dimmer channel the dimmer carries the level and the colours
+stay full; W takes the white out of the colour; Strobe held runs the strobe channels fast.
+
 ### Lights and Scenes
 
 Lights come along from the same analysis as the display, not a microphone. The **Lights** page

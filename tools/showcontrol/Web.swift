@@ -239,7 +239,7 @@ extension Show {
                 "found": panel.panel.wanted != nil, "connected": panel.connected, "state": panel.state,
                 "content": panel.content.rawValue, "showing": panel.showing.rawValue, "shuffle": panel.shuffle,
                 "autopilot": panel.autopilot.map { PanelPage.contentNames[$0] ?? "" } ?? "", "idle": panel.idle, "idleLoop": panel.idleLoop.map { PanelPage.contentNames[$0] ?? "" } ?? "",
-                "own": panel.own, "ownColours": panel.ownColours.map(\.hex), "brightness": panel.brightness, "speed": panel.speed,
+                "own": panel.own, "ownColours": panel.ownColours.map(\.hex), "brightness": panel.brightness, "kick": panel.kickDepth, "speed": panel.speed,
                 "followTempo": panel.followTempo, "standing": panel.standing, "flipped": panel.flipped,
                 "loops": PanelShow.loops.map { ["id": $0.rawValue, "name": PanelPage.contentNames[$0] ?? ""] },
                 "stills": PanelPage.still.map { ["id": $0.rawValue, "name": PanelPage.contentNames[$0] ?? ""] },
@@ -310,6 +310,7 @@ extension Show {
             }
             if let v = int("brightness", 0...100) { panel.brightness = v }
             if let v = int("speed", 0...100) { panel.speed = v }
+            if let v = int("kick", 0...100) { panel.kickDepth = v }
             if let v = a["followTempo"] as? Bool { panel.followTempo = v }
             if let v = a["standing"] as? Bool { panel.standing = v }
             if let v = a["flipped"] as? Bool { panel.flipped = v }

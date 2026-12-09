@@ -40,7 +40,8 @@ struct LivePage: View {
     private var outputs: some View {
         HStack(spacing: 18) {
             status("Display", show.displayHeard)
-            ForEach(show.fixtures) { f in status(f.kind == .govee ? "Lamp" : "Bulb", f.settings.on && !f.held && show.lampsOn, note: f.held ? "Alexa" : nil) }
+            ForEach(show.fixtures.filter { $0.kind != .dmx }) { f in status(f.kind == .govee ? "Lamp" : "Bulb", f.settings.on && !f.held && show.lampsOn, note: f.held ? "Alexa" : nil) }
+            if !show.dmxLights.isEmpty { status("DMX", show.dmxPort != nil && show.lampsOn, note: show.dmxPort == nil ? "unplugged" : nil) }
             if show.panel.panel.wanted != nil { status("Panel", show.panel.connected) }
             if show.tilesName != nil { status("TILES", show.tiles.on) }
             if show.launchkeyName != nil { status("Launchkey", show.launchkeyOn) }

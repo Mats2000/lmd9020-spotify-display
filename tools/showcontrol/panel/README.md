@@ -4,7 +4,51 @@ A flexible 27" x 5" P6 RGB panel sold with the CoolLED1248 phone app, stood on i
 beside the LMD-9020. Show Control drives it over Bluetooth LE (Panel.swift); it's the
 middle tab on the Screens page.
 
-## How it's driven
+## The panel we have: CoolLEDUX, 96 x 16, 12-bit colour
+
+It advertises as `CoolLEDUX`; its maker data (after the 2-byte company ID `e2 00`) reads
+16 rows, 96 columns, colour mode 3 (UX). The UX panels share the framing below but not the
+commands, decoded from the CoolLED1248 app by [CoolLedDiy](https://github.com/oe7set/CoolLedDiy)
+(no licence, so read for the protocol only, none of its code taken):
+
+- `04 v` brightness (0-255), `05 0/1` on/off; no hello, mode or speed commands (`0C` mirrors).
+- Everything drawn goes as one program: a start `02` + CRC-32 (4) + program length (4) +
+  `00 01 01`, answered; the program LZSS-packed (sent here as all literals) in 1024-byte
+  pieces `03 00` + packed length (4) + piece (2) + size (2) + data + XOR of all but the `03`,
+  180-byte writes 15 ms apart; 0.1 s; then `1A 00` to play.
+- The program: 8 zeros, `01 00`, one block: size (4, block length), type (`02` still, `03`
+  loop), 7 zeros, layer, start column and row (2 each), width and height (2 each), then a still's
+  mode, speed (0-255), stay, data length (4), or a loop's `00`, frame time in ms (2), data
+  length (4); then the pixels.
+- Pixels: 12-bit colour, two bytes each (`R`, `G<<4 | B`), column by column from the top.
+- The CRC-32: polynomial `04C11DB7` from all ones, each byte 32 shifts with its bits fed in
+  over the last eight, no reflection, no final XOR.
+
+On the first try (2026-11-30) Show Control still spoke the CoolLEDX protocol and read the size
+two bytes off (112 x 20): the panel answered power (`09 01`) and speed (`07 00`); each loop
+piece began `04 00`, which a UX panel takes as brightness 0; the picture pieces got no answer.
+
+What works on it, and how Show Control plays it (2026-11-30):
+
+- Stills: right size, colours and orientation (the Bench's test picture).
+- Its own loops (`03` blocks) don't run: one-bit frames freeze, 12-bit ones garble. So Show
+  Control plays every loop itself, a still at a time: each frame's start, data and play in one
+  run of writes, a frame never split across two writes (split, about one in twelve came out
+  wrong: the data's answer ends `04`), data in 420-byte pieces, the next frame only after the
+  panel answers the last one's data (or a quarter second), at most 14 a second, a frame the same
+  as the one up not sent. About 8-9 frames a second; frames pack to 400-700 bytes (plasma and
+  fire posterised to three shades between colours so they pack small).
+- Too much at once crashed it (a burst of frames plus about 20 brightness changes a second: it
+  went silent, dropped the link after 36 s and needed replugging). The kick's brightness now
+  goes in steps of 12 or more, at most every 120 ms.
+- Its answers: start `02 00` or `02 01` (meaning unknown), each data piece `03 00 00 00 00`
+  (`… 04`: came wrong), brightness echoed `04 v`, on/off echoed.
+
+Still to see on it: whether a picture wider than 96 scrolls (sent with its own width and mode
+2), what the still's speed byte means, whether loops want colour or one-bit frames (the decoded
+app sends one-bit; the Bench has a switch), and whether the start is always answered.
+
+## How the CoolLEDX panels are driven
 
 The protocol is CoolLEDX's, as decoded by the open-source
 [coolledx driver](https://github.com/UpDryTwist/coolledx-driver) (MIT):
@@ -32,7 +76,6 @@ What changes how fast it can go:
 
 ## What it shows
 
-- **Song:** the title and artist running along it.
 - **Neon:** a standing English sign (OPEN, NIGHT, HOTEL...) with a dotted glow, a letter
   flickering out, and rain.
 - **Plasma, Rise:** old-console loops: dithered plasma, and motes rising through haze.
@@ -73,10 +116,14 @@ Loops row keep tempo and flash as the panel would, panel or no panel.
 
 Every loop plays in the window's Loops row in the song's colours, panel or no panel; a click
 puts it on the panel. Upright letters stack the text one letter above the next when the panel stands. Turn round
-turns everything half a turn. With nothing playing for 20 s it shows Atlanta (Open-Meteo, asked
-at most every 15 minutes), a page every 20 s: temperature and time, date, sky, high and low.
-Then a loop takes a minute (Shuffle's next, or the chosen one), then the weather again, by
-turns.
+turns everything half a turn. The song itself stays on the LMD-9020; the panel never shows it. With nothing playing for 20 s
+it rests, by turns: the time and Atlanta's temperature; a meal that tilts back and forth (milk
+pouring 5-11, ramen with steam 11-4, two martinis clinking after); the date; the sky; the high
+and low; the chance of rain in the next 8 hours and when; the next sunrise or sunset; the moon
+as it is tonight (worked out on the Mac); air quality and UV in green-to-red; your next event
+today (the Mac's Calendar, asked once); your countdown (a date and a word, set on the tab). Each
+10 s (a meal 15, a line as long as it takes to pass), then a loop for a minute. The weather and
+air come from Open-Meteo, at most every 15 minutes.
 
 ## First day with it (not tried on the panel yet)
 

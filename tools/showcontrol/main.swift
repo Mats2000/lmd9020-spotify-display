@@ -79,6 +79,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) { show.shutDown() }  // the lights as they were
+    // Quitting switches the LED panel off first (its last picture would stay lit), waiting up to
+    // 0.6 s for it to say so.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard show.panel.connected else { return .terminateNow }
+        show.panel.panel.goDark { NSApp.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         open()
         return true
@@ -120,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         menu.addItem(.separator())
         add(menu, "Open Show Control", #selector(open))
+        add(menu, show.mode == .house ? "Switch to Show mode" : "Switch to House mode", #selector(toggleMode))
         add(menu, "Lights", #selector(toggleLights), on: show.lampsOn)
         add(menu, "House lights", #selector(toggleHouse), on: show.house)
         add(menu, "Blackout", #selector(toggleBlackout), on: show.blackout)
@@ -134,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let on { i.state = on ? .on : .off }
     }
     @objc private func toggleLights() { show.lampsOn.toggle() }
+    @objc private func toggleMode() { show.mode = show.mode == .house ? .show : .house }
     @objc private func toggleBlackout() { show.blackout.toggle() }
     @objc private func toggleHouse() { show.house.toggle() }
     @objc private func toggleWeb() { show.webOn.toggle() }

@@ -11,7 +11,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts" "$OBJ"
 for src in demo.cpp "$ROOT"/src/render/*.cpp; do
     xcrun clang++ -std=c++17 -O2 -I. -I"$ROOT/include" -I"$ROOT/src" -c "$src" -o "$OBJ/$(basename "$src" .cpp).o"
 done
-xcrun swiftc -O -swift-version 5 -import-objc-header DemoBridge.h Audio.swift Drums.swift DrumModel.swift Display.swift Lamps.swift Fixtures.swift Rig.swift Show.swift Web.swift Relay.swift Screen.swift Tiles.swift Launchkey.swift Panel.swift Desk.swift Autopilot.swift Style.swift Views.swift Live.swift main.swift \
+xcrun swiftc -O -swift-version 5 -import-objc-header DemoBridge.h Audio.swift Drums.swift DrumModel.swift Display.swift Lamps.swift Fixtures.swift Rig.swift Show.swift Web.swift Relay.swift Screen.swift Tiles.swift Launchkey.swift Panel.swift Desk.swift DMX.swift House.swift Autopilot.swift Style.swift Views.swift Live.swift main.swift \
     "$OBJ"/*.o -lc++ -o "$APP/Contents/MacOS/Show Control"
 cp Info.plist "$APP/Contents/Info.plist"
 # The Matter helper runs from Application Support: macOS holds back anything the app starts from
@@ -29,5 +29,12 @@ sips -z 180 180 AppIcon.png --out "$APP/Contents/Resources/web/icon.png" >/dev/n
 for f in Exo2.0-SemiBold.otf Sora-Regular.ttf Sora-Light.ttf; do
     if [ -f "$HOME/Library/Fonts/$f" ]; then cp "$HOME/Library/Fonts/$f" "$APP/Contents/Resources/Fonts/"; else echo "Missing font $f"; fi
 done
-codesign --force --sign - "$APP" 2>/dev/null
+# Signed with a local certificate when there is one ("Show Control Local Signing" in the login
+# keychain), so a rebuild keeps the app's identity and macOS keeps its recording permission;
+# otherwise ad hoc (each build then asks again).
+if security find-identity -p codesigning 2>/dev/null | grep -q "Show Control Local Signing"; then
+    codesign --force --sign "Show Control Local Signing" "$APP"
+else
+    codesign --force --sign - "$APP" 2>/dev/null
+fi
 echo "Built tools/showcontrol/$APP"

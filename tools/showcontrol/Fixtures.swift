@@ -15,17 +15,19 @@ struct FixtureSettings: Codable, Equatable {
     var look = LampLook.builtIn[0]  // this light's own look (presets are copied in)
     var brightness = 100            // %, on top of the look's own rhythm
     var kick = 100                  // % of the kick's flash: 0 follows the music without it
+    var mirror: String?             // another light's id: this one shows exactly what it shows
 
     init() {}
 
     // Older saves had no look of their own (a shared one by id) and no kick: filled in.
-    private enum Keys: String, CodingKey { case on, look, brightness, kick, lookID, bulb }
+    private enum Keys: String, CodingKey { case on, look, brightness, kick, lookID, bulb, mirror }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? true
         brightness = try c.decodeIfPresent(Int.self, forKey: .brightness) ?? 100
         kick = try c.decodeIfPresent(Int.self, forKey: .kick) ?? 100
         bulb = try c.decodeIfPresent(BulbStyle.self, forKey: .bulb)
+        mirror = try c.decodeIfPresent(String.self, forKey: .mirror)
         if let l = try c.decodeIfPresent(LampLook.self, forKey: .look) {
             look = l
         } else {
@@ -41,12 +43,13 @@ struct FixtureSettings: Codable, Equatable {
         try c.encode(brightness, forKey: .brightness)
         try c.encode(kick, forKey: .kick)
         try c.encodeIfPresent(bulb, forKey: .bulb)
+        try c.encodeIfPresent(mirror, forKey: .mirror)
     }
 }
 
 struct Fixture: Identifiable, Equatable {
-    enum Kind: String { case govee, matter }
-    let id: String  // "govee:<ip>" or "matter:<name>"
+    enum Kind: String { case govee, matter, dmx }
+    let id: String  // "govee:<ip>", "matter:<name>" or "dmx:<id>"
     var name: String
     var kind: Kind
     var segments: Int
@@ -71,6 +74,7 @@ enum VenueStore {
         var names: [String: String] = [:]
         var scenes: [ShowScene] = []
         var held: [String] = []  // lights someone else has
+        var dmx: [DMXLight]? = nil  // the DMX lights set up by hand
     }
     private static var file: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Show Control")

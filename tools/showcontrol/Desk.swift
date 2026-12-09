@@ -16,7 +16,7 @@ extension Show {
         var out: [DeskLane] = []
         out.append(DeskLane(id: "lmd", name: "LMD-9020", now: r?.display ?? styleName, options: styles.map { ($0, $0) }))
         out.append(DeskLane(id: "panel", name: "LED panel", now: PanelPage.contentNames[panel.unpinned] ?? "",
-                            options: PanelShow.Content.allCases.map { ($0.rawValue, PanelPage.contentNames[$0] ?? $0.rawValue) }))
+                            options: PanelShow.Content.allCases.filter { $0 != .title }.map { ($0.rawValue, PanelPage.contentNames[$0] ?? $0.rawValue) }))
         let scene = { (k: String) in DisplayPage.screenScenes.first { $0.0 == k }?.1 ?? k }
         out.append(DeskLane(id: "mac", name: "This Mac", now: screenOpen ? scene(screenScene) : "Closed · \(scene(screenScene))",
                             options: DisplayPage.screenScenes.map { ($0.0, $0.1) }))
