@@ -5,3 +5,4 @@ tools/preview/out/
 __pycache__/
 .venv/
 tools/showcontrol/build/
+panel-bridge/include/secrets.h
