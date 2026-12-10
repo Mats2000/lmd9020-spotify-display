@@ -6,6 +6,7 @@
 
 #include "draw.h"
 #include "fonts.h"
+#include "logo.h"
 #include "savers.h"
 #include "text.h"
 #include "visualizer.h"
@@ -18,6 +19,7 @@ constexpr int GLOW_BLEND_MS = 1800;  // the visualizer's colours to a new cover'
 constexpr uint32_t IDLE_KEY = 0x80000000u;
 constexpr uint32_t LOADING_KEY = 0x40000000u;  // playing, cover still downloading: black
 constexpr uint32_t SNOW_KEY = 0x20000000u;     // full-screen TV snow, to clear the LCD
+constexpr uint32_t LINE_KEY = 0x10000000u;     // music from the Mac's sound card: no song, no cover
 
 // ---- Now playing ----
 constexpr int ART_Y = 14;                      // cover top
@@ -152,11 +154,13 @@ void Scene::render(Canvas& c, const NowPlaying& np, const ClockTime& clock, uint
     dtMs_ = dt;
 
     uint32_t want;
-    if (np.playing) {
+    // A sound card on the Mac counts as music while it sends it, with no song of its own.
+    const bool line = np.audio.line && np.audio.active && np.audio.atMs && (int32_t)(ms - np.audio.atMs) < 800;
+    if (np.playing || line) {
         if (idle_) rotation_ += (ms - idleSince_) / SAVER_MS + 1;  // next time, start on the next one
         idle_ = false;
         heardMusic_ = true;
-        want = np.art ? np.version : LOADING_KEY;
+        want = !np.playing ? LINE_KEY : np.art ? np.version : LOADING_KEY;
     } else {
         if (!idle_) {
             idleSince_ = ms;
@@ -240,6 +244,11 @@ void Scene::adopt(const NowPlaying& np, uint32_t key, uint32_t ms) {
     if (key == LOADING_KEY) loadingSince_ = ms;
     if (key & IDLE_KEY) {
         saver_ = (int)(key & 0xFF);
+    } else if (key == LINE_KEY) {
+        title_[0] = artist_[0] = 0;
+        art_ = nullptr;
+        artColours_ = 0;
+        pal_ = defaultPalette();
     } else if (key != SNOW_KEY) {
         copyUtf8(title_, np.title, sizeof(title_));
         copyUtf8(artist_, np.artist, sizeof(artist_));
@@ -297,10 +306,22 @@ void Scene::drawNowPlaying(Canvas& c, const NowPlaying& np, uint32_t ms, bool co
         glow_.style = vizStyle_;
         glow_.scheme = vizScheme_;
         glow_.version = shownKey_;
+        // A spinning logo in the cover's place, in the visualizer's colours.
+        const int kind = shownKey_ == LINE_KEY && np.audio.cover == COVER_ART ? COVER_SENTIA : np.audio.cover;
+        if (cover && kind > COVER_ART && kind < COVER_KINDS) {
+            const float dt = (dtMs_ > 100 ? 100 : dtMs_) * 0.001f;
+            logoPunch_ = in.beat > logoPunch_ ? in.beat : logoPunch_ * (1 - dt * 6);
+            logoSpin_ += dt * (0.8f + 1.6f * in.bass);
+            if (logoSpin_ > 62.83f) logoSpin_ -= 62.83f;
+            drawLogo(kind, c, x0, y0, ART_W, ART_H, logoSpin_, 0.25f + 0.12f * sinf(logoSpin_ * 0.37f), logoPunch_);
+            if (title_[0]) drawCaption(c, title_, artist_, lineMarquee_, Offset{d.x, d.y}, pal_.title, pal_.artist, true, ms, true);
+            return;
+        }
     } else {
         if (!cover) return;  // drawLoading draws it
         c.fill(pal_.bg);
         viz_.fed = false;
+        if (!art_) return;  // a sound card with the visualizer off: nothing to show
     }
     if (!cover) {  // the new cover still decoding: a dark square where it will be
         for (int y = 0; y < ART_H; y++) memset(c.rows[ART_Y + d.y + y] + ART_X + d.x, 0, ART_W);

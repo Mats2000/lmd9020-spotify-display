@@ -31,6 +31,8 @@ struct NowPlaying {
         uint8_t one[3] = {255, 0, 255};  // the colour for SCHEME_ONE
         uint32_t flashUntil = 0;   // millis() the Mac's Flash holds the screen white until; 0 = not
         uint32_t blackUntil = 0;   // millis() the Mac's Blackout holds it black until (over Flash); 0 = not
+        uint8_t cover = 0;         // a CoverKind: the album art, or a spinning logo in its place
+        bool line = false;         // the music comes into the Mac from a sound card, not Spotify
     } audio;
 };
 
@@ -114,6 +116,7 @@ private:
     VizState viz_;
     int vizStyle_ = 0, vizScheme_ = 0;
     RGB vizOne_{255, 0, 255};
+    float logoSpin_ = 0, logoPunch_ = 0;  // the logo in the cover's place
     int dtMs_ = 0;
     ScenePalette pal_ = defaultPalette();  // kept after a track ends to tint the waves
     Marquee lineMarquee_{};

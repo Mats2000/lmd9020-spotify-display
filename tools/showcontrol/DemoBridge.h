@@ -11,6 +11,7 @@ extern "C" {
 // thumbnail, for the cover's own colours); either may be null for a placeholder.
 void lmd_demo_set_track(const uint8_t* cover320, const uint8_t* thumb64, const char* title, const char* artist);
 void lmd_demo_set_playing(int playing, int paused);
+void lmd_demo_set_cover(int cover, int line);  // a CoverKind; line: the music is from a sound card
 
 // One frame (call about 30 times a second): the same bands and style the display is sent, the
 // local time, and out = 256x240 RGB as the monitor would show it.

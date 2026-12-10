@@ -57,6 +57,12 @@ extern "C" void lmd_demo_set_track(const uint8_t* cover, const uint8_t* thumb, c
     snprintf(np.artist, sizeof(np.artist), "%s", artist ? artist : "");
 }
 
+extern "C" void lmd_demo_set_cover(int cover, int line) {
+    setup();
+    np.audio.cover = (uint8_t)cover;
+    np.audio.line = line != 0;
+}
+
 extern "C" void lmd_demo_set_playing(int playing, int paused) {
     setup();
     np.playing = playing != 0;

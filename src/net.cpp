@@ -325,7 +325,8 @@ void netTask(void*) {
 }  // namespace
 
 #if VISUALIZER
-// Packets from tools/showcontrol: "LMDV", version 1, flags (bit 0: music playing), level,
+// Packets from tools/showcontrol: "LMDV", version 1, flags (bit 0: music playing, bits 1-2: what
+// stands in the cover's place, bit 3: the music is from a sound card), level,
 // beat, 16 bands (low to high, each 0..255), then the visualizer style (a VizStyle) and colour scheme (a ColourScheme), 64 samples of the waveform and SCHEME_ONE's colour. Every 2 s the display announces itself
 // ("LMD9020 1") by broadcast on the next port, so the Mac can find it.
 void vizTask(void*) {
@@ -391,6 +392,8 @@ void vizTask(void*) {
             logTo(from.sin_addr.s_addr);
             xSemaphoreTake(lock, portMAX_DELAY);
             shared.audio.active = buf[5] & 1;
+            shared.audio.cover = (buf[5] >> 1) & 3;  // bits 1-2: a CoverKind
+            shared.audio.line = buf[5] & 8;          // bit 3: from a sound card, not Spotify
             shared.audio.level = buf[6];
             shared.audio.beat = buf[7];
             memcpy(shared.audio.band, buf + 8, sizeof(shared.audio.band));
