@@ -105,17 +105,37 @@ static uint32_t sentAt = 0, breathUntil = 0, nextFrameAt = 0;
 static float framePace = 70;  // ms between frames
 static int missed = 0;
 
+static volatile uint32_t notifies = 0, framesSent = 0, framesAnswered = 0;
+static char firstReply[64] = "";
+// One reply's body (the length off): a data answer (03 00, piece, status) for the frame's last
+// piece ends the wait; so does a start answered 02 01, which never gets one (the panel won't take
+// the data: it has the picture already, it seems), unlike 02 00.
+static void reply(const uint8_t* b, size_t m) {
+    if (!waiting || m < 2) return;
+    bool done = (m >= 4 && b[0] == 0x03 && ((b[2] << 8) | b[3]) == expectPiece) || (b[0] == 0x02 && b[1] == 0x01);
+    if (done) { answered = true; framesAnswered++; }
+}
+
+// A notification can carry several replies, each 01 ... 03.
 static void onNotify(BLERemoteCharacteristic*, uint8_t* d, size_t n, bool) {
-    if (n < 4 || d[0] != 0x01 || d[n - 1] != 0x03) return;
-    uint8_t body[16];
-    size_t k = 0;
-    for (size_t i = 1; i < n - 1 && k < sizeof body; i++) {
-        if (d[i] == 0x02 && i + 1 < n - 1) { body[k++] = d[i + 1] - 4; i++; } else body[k++] = d[i];
+    if (notifies++ == 0) {
+        size_t k = 0;
+        for (size_t i = 0; i < n && k + 3 < sizeof firstReply; i++) k += snprintf(firstReply + k, sizeof firstReply - k, "%02x ", d[i]);
     }
-    if (k < 3) return;
-    const uint8_t* b = body + 2;  // the length off
-    size_t m = k - 2;
-    if (waiting && m >= 4 && b[0] == 0x03 && ((b[2] << 8) | b[3]) == expectPiece) answered = true;
+    size_t i = 0;
+    while (i < n) {
+        while (i < n && d[i] != 0x01) i++;
+        size_t j = i + 1;
+        while (j < n && d[j] != 0x03) j++;
+        if (j >= n) return;
+        uint8_t body[16];
+        size_t k = 0;
+        for (size_t x = i + 1; x < j && k < sizeof body; x++) {
+            if (d[x] == 0x02 && x + 1 < j) { body[k++] = d[x + 1] - 4; x++; } else body[k++] = d[x];
+        }
+        if (k >= 3) reply(body + 2, k - 2);
+        i = j + 1;
+    }
 }
 
 class Finder : public BLEAdvertisedDeviceCallbacks {
@@ -204,6 +224,7 @@ static Picture live;            // the Mac's newest live picture
 static bool liveNew = false;
 static bool resting = true;     // the Mac said rest (or went quiet)
 static int brightnessWanted = -1, powerWanted = -1;
+static bool heldOff = false;  // the Mac's Blackout: off until it says on, whatever else comes
 static bool panelOff = false;
 
 // The timeline: pictures by number, and stretches of time each looping some of them.
@@ -224,6 +245,7 @@ static void sendPicture(const Picture& p) {
     answered = false;
     waiting = true;
     sentAt = millis();
+    framesSent++;
     writeParts(ps);
     lastStart = p.start;
 }
@@ -231,6 +253,13 @@ static void sendPicture(const Picture& p) {
 static void pump() {
     if (!linked) return;
     uint32_t now = millis();
+    // A brightness (the kick) goes at once, right behind a picture's writes, not after its answer:
+    // the panel's kick lands in tens of ms instead of waiting out a frame.
+    if (brightnessWanted >= 0 && (!waiting || now - sentAt > 15)) {
+        uint8_t b[] = {0x04, uint8_t(brightnessWanted)};
+        write(frame(b, 2));
+        brightnessWanted = -1;
+    }
     if (waiting) {
         if (answered) {
             waiting = false;
@@ -301,14 +330,14 @@ static void receive() {
         if (!macKnown) say("Show Control at %s", macIP.toString().c_str());
         macKnown = true;
         heardAt = millis();
-        if (panelOff) powerWanted = 1;  // the Mac is back
+        if (panelOff && !heldOff) powerWanted = 1;  // the Mac is back
         const uint8_t* p = buf + 4;
         size_t m = n - 4;
         switch (buf[3]) {
         case 'S': live = picture(p, m); liveNew = true; break;         // a live picture
         case 'M': if (m >= 1) { resting = p[0] == 0; lastShown = -1; if (!resting) lastStart.clear(); } break;  // 1 live, 0 rest
         case 'B': if (m >= 1) brightnessWanted = p[0]; break;
-        case 'O': if (m >= 1) powerWanted = p[0] ? 1 : 0; break;
+        case 'O': if (m >= 1) { heldOff = !p[0]; powerWanted = p[0] ? 1 : 0; } break;
         case 'C': pool.clear(); poolBytes = 0; timeline.clear(); break; // a new timeline coming
         case 'F':                                                     // one of its pictures
             if (m >= 14) {
@@ -346,7 +375,8 @@ static void receive() {
 void setup() {
     Serial.begin(115200);
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false);  // replies on time; the radio is shared with Bluetooth either way
+    // Wi-Fi's modem sleep stays on: with Bluetooth sharing the radio, the chip aborts at start
+    // without it (coex_core_enable).
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     udp.begin(LISTEN);
     BLEDevice::init("TILES panel bridge");
@@ -370,13 +400,21 @@ void loop() {
             udp.endPacket();
         }
     }
-    // The Mac quiet: rest; quiet half an hour: the panel off (it comes back with the Mac).
-    if (!resting && now - heardAt > QUIET_MS) { resting = true; lastShown = -1; }
-    if (!panelOff && powerWanted < 0 && now - heardAt > ALONE_MS) {
+    // The Mac quiet: rest; quiet half an hour: the panel off (it comes back with the Mac). Timed
+    // from now, after receive() (a packet just in would make an earlier `now` wrap round).
+    uint32_t quiet = millis() - heardAt;
+    if (!resting && quiet > QUIET_MS) { resting = true; lastShown = -1; }
+    if (!panelOff && powerWanted < 0 && quiet > ALONE_MS) {
         say("no Show Control for 30 minutes: panel off");
         powerWanted = 0;
     }
     link();
     pump();
+    static uint32_t told = 0;
+    if (now - told > 5000) {
+        told = now;
+        say("status: linked %d, MTU %d, replies %u, frames sent %u, answered %u, first reply %s", linked, client ? client->getMTU() : 0,
+            (unsigned)notifies, (unsigned)framesSent, (unsigned)framesAnswered, firstReply);
+    }
     delay(2);
 }
