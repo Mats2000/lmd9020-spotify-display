@@ -32,6 +32,8 @@
 	<string>Show Control shows your next event today on the LED panel while no music plays.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Show Control shows your next event today on the LED panel while no music plays.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Show Control listens to a sound card's input (a mixer, a turntable) to drive the lights.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Show Control drives Bluetooth lights, like an LED panel, with the music.</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -355,6 +355,35 @@ phone remote, the timing trim and "Open at login". The phone page's Live tab has
   doesn't know where a bar starts), with a fallback in time if the kicks stop; a waiting pad
   blinks. Scenes saved before the desk still recall the room as they did.
 
+### Three bands: lows, mids, highs
+
+The drum model (Drums.swift) hears kicks, snares and hats apart; the show takes them as three
+bands, each with its own hits (with when Spotify played them, so they land on the sound) and its
+own level: **lows** (kick; a bass note that starts like one is a swell, never a hit), **mids**
+(snare, clap) and **highs** (hats, cymbals). Each light **punches** on one band (its flash) and
+**sparkles** on others (a little detail). The autopilot's style chooses: Club punches on the
+lows and sparkles on the highs, Lounge never punches and sparkles on the highs, Rave sparkles on
+the mids and highs, Dubstep on the mids; without the autopilot, punch on the lows, sparkle on
+the mids and highs. Each light can choose its own under Lights → Reacts to. The Live page has a
+lamp for each band.
+
+### OSC for Notch
+
+Settings → OSC sends the show to Notch (or anything that takes OSC) over UDP, to the address and
+port set there, each hit sent early by the delay set there (for Notch's own frame and the
+projector):
+
+| Address | Arguments | When |
+|---|---|---|
+| /sc/lows, /sc/mids, /sc/highs | level 0-1 | 60 times a second |
+| /sc/kick, /sc/snare, /sc/hat, /sc/bass | strength 0-1 | each hit, as it's heard |
+| /sc/bpm | float | on change and every 2 s |
+| /sc/playing, /sc/flash, /sc/blackout | 0 or 1 | on change and every 2 s |
+| /sc/look | the autopilot's look (or the visualizer) | on change and every 2 s |
+| /sc/colour1, /sc/colour2, /sc/colour3 | r, g, b 0-1 | on change and every 2 s |
+
+In Notch, bind these to exposed properties (an envelope on the hits makes them decay).
+
 ### DMX lights
 
 Show Control drives DMX pars, strobes and dimmers through an **ENTTEC Open DMX USB**. It is a

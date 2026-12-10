@@ -6,3 +6,6 @@ __pycache__/
 .venv/
 tools/showcontrol/build/
 panel-bridge/include/secrets.h
+tools/showcontrol/processing/export/
+tools/showcontrol/processing/TilesBelt/data/settings.json
+.DS_Store

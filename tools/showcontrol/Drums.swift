@@ -16,7 +16,23 @@ final class Drums {
     // Each kick the model found, as judged (tools only): its click, and how much its low end's
     // cycles lengthened after it (1: none).
     var onJudged: ((_ click: Float, _ fall: Double, _ kick: Bool, _ at: Double) -> Void)?
-    static var clickKick: Float = 9, fallKick = 1.25, judgeHops = 16
+    static var clickKick: Float { tuning.click }
+    static var fallKick = 1.25, judgeHops = 16
+
+    // What it takes to call a hit, per band (lows/kick, mids/snare, highs/hat), set on the Hits page
+    // and kept: how sure the model must be, the shortest time between two, whether the band counts,
+    // and the click (dB) a kick needs to go out at once (else it waits to be told from a bass note).
+    struct Tuning: Codable, Equatable {
+        var threshold: [Float] = [0.96, 0.88, 0.9]
+        var gap: [Double] = [0.07, 0.07, 0.04]
+        var on: [Bool] = [true, true, true]
+        var click: Float = 9
+    }
+    static var tuning: Tuning = UserDefaults.standard.data(forKey: "drumTuning").flatMap { try? JSONDecoder().decode(Tuning.self, from: $0) } ?? Tuning() {
+        didSet { if let d = try? JSONEncoder().encode(tuning) { UserDefaults.standard.set(d, forKey: "drumTuning") } }
+    }
+    // The last 6 s for the Hits page: each band's chance (the most in each 1/60 s) and its hits.
+    static let scope = Scope()
     // Every step's measurements and the time they're for, to train the model (tools only).
     var onFeatures: (([Float], Double) -> Void)?
 
@@ -169,6 +185,7 @@ final class Drums {
                 if !p.sent {
                     if kick { lastKick = p.at }
                     onHit?(kick ? .kick : .bass, p.strength, p.at)
+                    Drums.scope.mark(kick ? 0 : 3)
                 }
             }
         }
@@ -177,16 +194,56 @@ final class Drums {
         if recent.count > model.steps { recent.removeLast() }
         guard recent.count == model.steps else { return }
         let p = model.chances(Array(recent.joined()))
-        for k in 0..<3 where p[k] >= model.thresholds[k] {
-            let gap = k == Kind.hat.rawValue ? 0.04 : 0.07
-            guard clock - lastHit[k] > gap else { continue }
+        let t = Drums.tuning
+        Drums.scope.add(p, at: clock)
+        for k in 0..<3 where t.on[k] && p[k] >= t.threshold[k] {
+            guard clock - lastHit[k] > t.gap[k] else { continue }
             lastHit[k] = clock
             let at = clock - model.lead
-            guard k == Kind.kick.rawValue else { onHit?(Kind(rawValue: k)!, min(1, p[k]), at); continue }
+            guard k == Kind.kick.rawValue else { onHit?(Kind(rawValue: k)!, min(1, p[k]), at); Drums.scope.mark(k); continue }
             // A clear click goes out now; a low thump alone waits to be judged.
             let click = clicks.max() ?? 0, sent = click >= Drums.clickKick && at - lastKick > 0.1
-            if sent { lastKick = at; onHit?(.kick, min(1, p[k]), at) }
+            if sent { lastKick = at; onHit?(.kick, min(1, p[k]), at); Drums.scope.mark(0) }
             pending = Pending(at: at, strength: min(1, p[k]), click: click, sent: sent)
         }
+    }
+}
+
+// The detector's last 6 s at 60 steps a second, for the Hits page: each band's chance and what was
+// called (0 kick, 1 snare, 2 hat, 3 bass note, marked on the lows).
+final class Scope {
+    static let steps = 360
+    private let lock = NSLock()
+    private var chances = [[Float]](repeating: [Float](repeating: 0, count: Scope.steps), count: 3)
+    private var hits = [[UInt8]](repeating: [UInt8](repeating: 0, count: Scope.steps), count: 3)  // 1 hit, 2 bass note
+    private var head = 0, step = -1
+    private(set) var counts = [Int](repeating: 0, count: 4)  // all hits so far, per kind
+
+    func add(_ p: [Float], at clock: Double) {
+        let now = Int(clock * 60)
+        lock.lock()
+        defer { lock.unlock() }
+        if step < 0 { step = now }
+        while step < now {  // a new step (or several): cleared
+            step += 1
+            head = (head + 1) % Scope.steps
+            for b in 0..<3 { chances[b][head] = 0; hits[b][head] = 0 }
+        }
+        for b in 0..<3 { chances[b][head] = max(chances[b][head], p[b]) }
+    }
+
+    func mark(_ kind: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        counts[kind] += 1
+        if kind == 3 { hits[0][head] = 2 } else if kind < 3 { hits[kind][head] = 1 }
+    }
+
+    // Oldest first.
+    func snapshot() -> (chances: [[Float]], hits: [[UInt8]], counts: [Int]) {
+        lock.lock()
+        defer { lock.unlock() }
+        let order = (0..<Scope.steps).map { (head + 1 + $0) % Scope.steps }
+        return (chances.map { c in order.map { c[$0] } }, hits.map { h in order.map { h[$0] } }, counts)
     }
 }

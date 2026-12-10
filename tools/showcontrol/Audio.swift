@@ -3,6 +3,7 @@
 // out the moment they land instead of waiting for the next analysis.
 
 import Accelerate
+import AVFoundation
 import CoreMedia
 import Foundation
 import ScreenCaptureKit
@@ -16,7 +17,14 @@ let waveCount = 64
 // Mono samples in; 60 times a second, 16 log-spaced bands (40 Hz to 16 kHz) with automatic gain,
 // fast attack and slower release; kicks from the bass as they happen (see kick()).
 final class Analyzer {
+    // The three bands (0...1) from the 16: lows to 160 Hz, mids to about 3 kHz, highs above.
+    enum Band: String, CaseIterable, Codable { case lows, mids, highs }
     struct Reading {
+        func level(_ b: Band) -> Double {
+            let r: ClosedRange<Int> = b == .lows ? 0...3 : b == .mids ? 4...10 : 11...15
+            guard bands.count == 16 else { return 0 }
+            return Double(bands[r].reduce(0) { $0 + Int($1) }) / Double(r.count) / 255
+        }
         var bands = [UInt8](repeating: 0, count: bandCount)
         var beat: UInt8 = 0
         var wave = [UInt8](repeating: 0, count: waveCount)  // signed bytes
@@ -83,8 +91,8 @@ final class Analyzer {
             case .kick:
                 self.beat = 1
                 self.onKick?(strength, at, self.tempoSure ? self.beatPeriod : 0)
-            case .snare: self.onAccent?(strength)
-            case .hat: self.onAccent?(strength * 0.6)
+            case .snare: self.onMid?(strength, at)
+            case .hat: self.onHigh?(strength, at)
             case .bass: self.onBass?(strength, at)
             }
         }
@@ -97,9 +105,15 @@ final class Analyzer {
         return Date().timeIntervalSince(last.at) < 0.5 ? last : Reading()
     }
 
+    // What stands in the cover's place on the display (a CoverKind), and whether the music is from
+    // a sound card (the display then shows it with no song).
+    var cover: UInt8 = 0
+    var lineIn = false
+    private func flags(_ shown: Bool) -> UInt8 { (shown ? 1 : 0) | (cover & 3) << 1 | (lineIn ? 8 : 0) }
+
     // The capture stopped: tell the display, so it goes back to its background now.
     func quiet() {
-        var packet: [UInt8] = Array("LMDV".utf8) + [1, 0, 0, 0]
+        var packet: [UInt8] = Array("LMDV".utf8) + [1, flags(false), 0, 0]
         packet += [UInt8](repeating: 0, count: bandCount)
         packet.append(style)
         packet.append(scheme)
@@ -144,7 +158,10 @@ final class Analyzer {
     // period and phase of its strongest repeating rise (the kick) are found from it.
     private var onsets = [Float](repeating: 0, count: 768), onsetAt = 0, binRise: Float = 0, binSlices = 0, binsSinceTempo = 0
     private var beatPeriod = 0.0, nextBeat = 0.0, tempoSure = false
-    var onAccent: ((Float) -> Void)?
+    // Snares and claps (the mids) and hats and cymbals (the highs), as they start: strength 0...1
+    // and when Spotify played them.
+    var onMid: ((_ strength: Float, _ played: Double) -> Void)?
+    var onHigh: ((_ strength: Float, _ played: Double) -> Void)?
     // A bass note that started like a kick (on the audio thread): a swell, never a hit.
     var onBass: ((_ strength: Float, _ played: Double) -> Void)?
 
@@ -226,7 +243,7 @@ final class Analyzer {
             armedEnergy = lowE
         } else if sinceAccent > 0.07 && sinceKick > 0.03 && topRise > 9 && topE > topPeak * 0.2 && topE > 1e-8 {
             sinceAccent = 0
-            if !learned { onAccent?(min(1, sqrtf(topE / topPeak))) }
+            if !learned { onHigh?(min(1, sqrtf(topE / topPeak)), sampleTime) }
         }
     }
 
@@ -380,7 +397,7 @@ final class Analyzer {
         let playing = silentFor < Int(updatesPerSecond * 1.5)
         let quantised = bands.map { UInt8($0 * 255) }
         let shown = playing && enabled
-        var packet: [UInt8] = Array("LMDV".utf8) + [1, shown ? 1 : 0, UInt8(min(255, rms * 2000)), UInt8(beat * 255)]
+        var packet: [UInt8] = Array("LMDV".utf8) + [1, flags(shown), UInt8(min(255, rms * 2000)), UInt8(beat * 255)]
         packet += quantised
         packet.append(style)
         packet.append(scheme)
@@ -397,7 +414,7 @@ final class Analyzer {
     }
 }
 
-enum CaptureError: Error { case noSpotify, noDisplay }
+enum CaptureError: Error { case noSpotify, noDisplay, noMicrophone, noInput }
 
 // Spotify's audio only, through ScreenCaptureKit (the picture is a token 2x2 at 1 fps).
 // `defaults write com.sentiainstruments.lmd-visualizer recordSeconds -int 180`: the next capture's
@@ -437,21 +454,51 @@ final class Recorder {
     }
 }
 
-final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
+final class Capture: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
     private var recorder = Recorder()
     private(set) var running = false
     private var stream: SCStream?
+    private var session: AVCaptureSession?
+    // A sound card (its unique ID) to listen to instead of Spotify; nil listens to Spotify.
+    var input: String?
+    private(set) var listening: String?  // what's being captured now: nil Spotify, else the card
+
+    // The Mac's sound inputs: (unique ID, name).
+    static func inputs() -> [(id: String, name: String)] {
+        AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified)
+            .devices.map { ($0.uniqueID, $0.localizedName) }
+    }
     private let analyzer: Analyzer
     private let queue = DispatchQueue(label: "audio", qos: .userInteractive)
 
     init(analyzer: Analyzer) { self.analyzer = analyzer }
 
+    // What the capture did, for when the status sticks on Starting: ~/Library/Logs/Show Control/capture.log.
+    static func note(_ s: String) {
+        let dir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/Show Control")
+        let url = dir.appendingPathComponent("capture.log")
+        if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
+        guard let f = try? FileHandle(forWritingTo: url) else { return }
+        f.seekToEndOfFile()
+        if f.offsetInFile > 500_000 { f.truncateFile(atOffset: 0) }
+        f.write(Data("\(Date())  \(s)\n".utf8))
+        try? f.close()
+    }
+    private var buffers = 0
+
     func start() async throws {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        if let id = input { return try await startInput(id) }
+        Self.note("start: asking macOS for Spotify")
+        let content: SCShareableContent
+        do { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) } catch {
+            Self.note("start: macOS refused (\(error.localizedDescription)): Screen & System Audio Recording")
+            throw error
+        }
         guard let app = content.applications.first(where: { $0.bundleIdentifier == "com.spotify.client" }) else {
+            Self.note("start: Spotify not among \(content.applications.count) apps")
             throw CaptureError.noSpotify
         }
-        guard let display = content.displays.first else { throw CaptureError.noDisplay }
+        guard let display = content.displays.first else { Self.note("start: no display"); throw CaptureError.noDisplay }
         let filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
         let config = SCStreamConfiguration()
         config.capturesAudio = true
@@ -464,31 +511,79 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         let s = SCStream(filter: filter, configuration: config, delegate: self)
         try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
         try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try await s.startCapture()
+        do { try await s.startCapture() } catch {
+            Self.note("start: the stream wouldn't start (\(error.localizedDescription))")
+            throw error
+        }
         stream = s
         running = true
+        listening = nil
+        buffers = 0
+        Self.note("start: capturing Spotify; waiting for its sound")
+    }
+
+    // A sound card's input (a mixer's output, a turntable): the music is already in the room, so
+    // nothing waits for speakers (Sync.live).
+    private func startInput(_ id: String) async throws {
+        Self.note("start: asking macOS for the sound card")
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            Self.note("start: macOS refused the microphone (Privacy & Security → Microphone)")
+            throw CaptureError.noMicrophone
+        }
+        guard let device = AVCaptureDevice(uniqueID: id) else { Self.note("start: the sound card isn't connected"); throw CaptureError.noInput }
+        let s = AVCaptureSession()
+        let input = try AVCaptureDeviceInput(device: device)
+        guard s.canAddInput(input) else { throw CaptureError.noInput }
+        s.addInput(input)
+        let out = AVCaptureAudioDataOutput()
+        out.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32,
+                             AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false]
+        out.setSampleBufferDelegate(self, queue: queue)
+        guard s.canAddOutput(out) else { throw CaptureError.noInput }
+        s.addOutput(out)
+        s.startRunning()
+        session = s
+        running = true
+        listening = id
+        buffers = 0
+        Self.note("start: listening to \(device.localizedName)")
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        take(buffer)
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .audio, buffer.isValid, let format = buffer.formatDescription,
+        if type == .audio { take(buffer) }
+    }
+
+    private func take(_ buffer: CMSampleBuffer) {
+        guard buffer.isValid, let format = buffer.formatDescription,
               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return }
         let planar = asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
         let channels = Int(asbd.mChannelsPerFrame)
         var mono: [Float] = []
+        // The channels with sound in them, mixed: a card's unused inputs don't water it down.
         try? buffer.withAudioBufferList { list, _ in
+            var chans: [[Float]] = []
             if planar {
                 let frames = Int(list[0].mDataByteSize) / 4
-                mono = [Float](repeating: 0, count: frames)
                 for ch in list {
                     guard let p = ch.mData?.assumingMemoryBound(to: Float.self) else { continue }
-                    for i in 0..<frames { mono[i] += p[i] / Float(list.count) }
+                    chans.append(Array(UnsafeBufferPointer(start: p, count: frames)))
                 }
             } else if let p = list[0].mData?.assumingMemoryBound(to: Float.self) {
-                let frames = Int(list[0].mDataByteSize) / 4 / max(1, channels)
-                mono = (0..<frames).map { i in (0..<channels).reduce(0) { $0 + p[i * channels + $1] } / Float(channels) }
+                let n = max(1, channels), frames = Int(list[0].mDataByteSize) / 4 / n
+                chans = (0..<n).map { c in (0..<frames).map { p[$0 * n + c] } }
             }
+            let live = chans.filter { ($0.map(abs).max() ?? 0) > 1e-4 }
+            let use = live.isEmpty ? chans : live
+            guard let frames = use.first?.count else { return }
+            mono = (0..<frames).map { i in use.reduce(0) { $0 + $1[i] } / Float(use.count) }
         }
         guard !mono.isEmpty else { return }
+        buffers += 1
+        if buffers == 1 { Self.note("sound: the first buffer (\(mono.count) samples at \(Int(asbd.mSampleRate)) Hz)") }
         // The buffer's timestamp is when Spotify played it; how long ago that was is the capture's lag.
         let now = Sync.now, length = Double(mono.count) / asbd.mSampleRate
         let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
@@ -501,6 +596,12 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stop() async {
+        if let s = session {
+            session = nil
+            running = false
+            listening = nil
+            s.stopRunning()
+        }
         guard let s = stream else { return }
         stream = nil
         running = false
@@ -508,6 +609,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
+        Self.note("stopped by macOS: \(error.localizedDescription)")
         self.stream = nil
         running = false
     }

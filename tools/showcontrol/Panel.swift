@@ -170,7 +170,9 @@ final class LEDPanel: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         if body.count > 1 && body[0] == 0x03 && body.last == 0x04 { corrupt += 1 }
         // A data answer is 03, 00, the piece (2), the status.
         let piece = body.count >= 4 ? Int(body[2]) << 8 | Int(body[3]) : -1
-        let matches = (expecting == nil || body.first == expecting) && (expectingPiece == nil || piece == expectingPiece)
+        // A start answered 02 01 gets no data answer (the panel won't take the data): done too.
+        let refused = expectingPiece != nil && body.count >= 2 && body[0] == 0x02 && body[1] == 0x01
+        let matches = refused || (expecting == nil || body.first == expecting) && (expectingPiece == nil || piece == expectingPiece)
         if waiting && matches {
             unanswered = 0
             if expectingPiece != nil { framePace = max(0.07, framePace * 0.96) }
@@ -751,6 +753,7 @@ final class PanelShow: ObservableObject {
     @Published private(set) var found: [LEDPanel.Found] = []
     @Published private(set) var lines: [String] = []
     var reading: (() -> Analyzer.Reading)?
+    var beatGrid: (() -> (Double, Double))?  // the last kick as it lands, and the beat's period
 
     private var title = "", artist = "", colours: [RGB] = []
     private var blackout = false, flash = false, master = 100
@@ -1000,6 +1003,21 @@ final class PanelShow: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: t)
             return
         }
+        // Locked to the beat when the tempo's sure: a 24- or 32-frame loop spans two beats, and the
+        // frame is where the beat will be when it shows (its own delay on), so it moves in time
+        // with the music (a bolt on every other beat) whatever frames the link has to drop.
+        let (kick, period) = beatGrid?() ?? (0, 0)
+        if followTempo, period > 0.25, !streamScroll, !streamOnce, stream.count == Self.frameCount || stream.count == 32 {
+            let showsAt = Sync.now + (panel.viaBridge ? 0.06 : 0.12)
+            let beats = (showsAt - kick) / period
+            let at = Int((beats / 2 - (beats / 2).rounded(.down)) * Double(stream.count)) % stream.count
+            if at != streamAt {
+                streamAt = at
+                panel.picture(stream[at], width: panel.size.w, quick: true)
+            }
+            streamNext = Date().addingTimeInterval(max(panel.framePace, 1.0 / 14))
+            return
+        }
         panel.picture(stream[streamAt], width: panel.size.w, quick: true)
         streamNext = Date().addingTimeInterval(max(panel.framePace, streamScroll ? 0.07 + 0.05 * (1 - pace) : 1 / (6 + 24 * pace)))
         streamAt += 1
@@ -1027,11 +1045,18 @@ final class PanelShow: ObservableObject {
     // 20 times a second: the brightness (dipped by the Kick amount, back up on each kick), Flash
     // at full, a loop's speed, the bars; sent to the panel when they change (a brightness goes
     // between two frames), and shown in the window the same way.
+    private var blackSaid = Date.distantPast
+    // With the music away 3 s it eases down to a low glow over 2 s (back up in under one), like the
+    // projector fading out.
+    private var rest = 1.0
     private func step() {
+        if blackout, Date().timeIntervalSince(blackSaid) > 2 { blackSaid = Date(); panel.power(false) }
         let dt = 0.05, r = reading?() ?? Analyzer.Reading(), music = r.playing && !idle
         let inverted = flash && !blackout && !panel.ux  // a UX panel has no invert: Flash is full brightness
         let k = music ? Double(kickDepth) / 100 : 0
-        var level = top * (1 - k * (1 - kickHit))
+        let away = !playing && Date().timeIntervalSince(quietSince ?? Date()) > 3
+        rest = away ? max(0.15, rest - dt / 2) : min(1, rest + dt / 0.8)
+        var level = top * (1 - k * (1 - kickHit)) * rest
         kickHit *= exp(-dt / 0.11)
         if flash && !blackout { level = 255 }
         let radio = showing == .bars && !idle ? radioFrame(r, music: music, dt: dt) : nil
@@ -1235,7 +1260,7 @@ final class PanelShow: ObservableObject {
         case .drip: return (drip(ink), w, .still)
         case .sweep: return (sweep(ink), w, .still)
         case .tunnel: return (tunnel(ink), w, .still)
-        case .fire: return (fire(), w, .still)
+        case .fire: return (fire(ink), w, .still)
         case .helix: return (helix(ink), w, .still)
         case .warp: return (warp(ink), w, .still)
         case .ripple: return (ripple(ink), w, .still)
@@ -2076,8 +2101,11 @@ extension PanelShow {
     }
 
     // Fire licking up from the bottom, in fire's own colours.
-    func fire() -> [[UInt8]] {
-        let pal = [RGB.black, RGB(255, 0, 0), RGB(255, 255, 0), Self.white]
+    // Flames in the look's colours (red and yellow without any): its first for the body, its second
+    // for the tips, white at the hottest.
+    func fire(_ ink: [RGB]) -> [[UInt8]] {
+        let (body, tips) = pair(ink, RGB(255, 0, 0), RGB(255, 255, 0))
+        let pal = [RGB.black, body, tips, Self.white]
         return loop { _, t, lx, ly, sw, sh in
             let x = Double(lx), y = Double(ly), up = y / Double(sh)
             let lick = sin(x * 0.9 + y * 0.32 + 2 * t) + sin(x * 0.45 - y * 0.21 + 3 * t) + sin(y * 0.13 + t)

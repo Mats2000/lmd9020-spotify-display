@@ -17,6 +17,9 @@ final class Rig {
         var blackout = false
         var flash = false
         var strobe = false  // held: every light white on each beat, dark between
+        // The bands the lights follow unless a light chooses its own (the autopilot's, or the usual).
+        var punch: Analyzer.Band? = .lows
+        var sparkle: Set<Analyzer.Band> = [.mids, .highs]
         var house = false
         var houseLevel = 1.0
     }
@@ -303,7 +306,7 @@ final class Rig {
             let g = Guess(at: at, sent: sendingAhead && plan.lampsOn, id: guessID)
             guesses.append(g)
             guard g.sent else { continue }
-            for f in plan.fixtures where driving.contains(f.id) && !mirroring(f) {
+            for f in plan.fixtures where driving.contains(f.id) && !mirroring(f) && reacts(f).punch == .lows {
                 let wait = at - own(f) - spare - Sync.now
                 guard wait > 0.005 else { continue }
                 let id = f.id
@@ -343,12 +346,15 @@ final class Rig {
     private func flashAll(_ strength: Float, heard: Double) {
         guard plan.lampsOn else { return }
         for f in plan.fixtures where driving.contains(f.id) && !mirroring(f) {
+            // Only the lights that follow the lows: a punch, or (sparkling on them) a little detail.
+            let r = reacts(f)
+            guard r.punch == .lows || r.sparkle.contains(.lows) else { continue }
             let wait = heard - own(f) - Sync.now
             if f.kind == .govee { lateLamp += (max(0, -wait) - lateLamp) * 0.2 } else { lateBulb += (max(0, -wait) - lateBulb) * 0.2 }
             let id = f.id
             let work = { [weak self] in
                 guard let self, let f = self.plan.fixtures.first(where: { $0.id == id }), self.driving.contains(id) else { return }
-                self.flash(f, strength)
+                if r.punch == .lows { self.flash(f, strength) } else if f.settings.kick > 0 { self.engine(for: f).accent(strength) }
             }
             if wait <= 0.003 { work() } else { queue.asyncAfter(deadline: .now() + wait, execute: work) }
         }
@@ -411,13 +417,32 @@ final class Rig {
         live[f.id] = [(matterColour[f.id] ?? .black).scaled(high)]
     }
 
-    // A snare or hat: a little detail, never the pulse.
-    func accent(_ strength: Float) {
+    // What a light follows: the band that flashes it and the bands that add sparkle.
+    func reacts(_ f: Fixture) -> (punch: Analyzer.Band?, sparkle: Set<Analyzer.Band>) {
+        let punch: Analyzer.Band? = f.settings.punch.map { $0 == "none" ? nil : Analyzer.Band(rawValue: $0) } ?? plan.punch
+        let sparkle = f.settings.sparkle.map { Set($0.compactMap(Analyzer.Band.init)) } ?? plan.sparkle
+        return (punch, sparkle)
+    }
+
+    // A snare (mids) or hat (highs): the lights that punch on that band flash, those that sparkle on
+    // it get a little detail; each as close to when it's heard as its own delay allows.
+    func hit(_ band: Analyzer.Band, _ strength: Float, played: Double) {
         queue.async {
             self.preview.accent(strength)
-            for f in self.plan.fixtures where self.driving.contains(f.id) && f.settings.kick > 0 { self.engine(for: f).accent(strength) }
             self.tiles.noteAccent(strength)
             self.launchkey.accent(strength)
+            guard self.plan.lampsOn else { return }
+            let heard = Sync.heard(played)
+            for f in self.plan.fixtures where self.driving.contains(f.id) && !self.mirroring(f) {
+                let r = self.reacts(f), id = f.id
+                guard r.punch == band || r.sparkle.contains(band) else { continue }
+                let work = { [weak self] in
+                    guard let self, let f = self.plan.fixtures.first(where: { $0.id == id }), self.driving.contains(id) else { return }
+                    if r.punch == band { self.flash(f, strength) } else if f.settings.kick > 0 { self.engine(for: f).accent(strength) }
+                }
+                let wait = heard - self.own(f) - Sync.now
+                if wait <= 0.003 { work() } else { self.queue.asyncAfter(deadline: .now() + wait, execute: work) }
+            }
         }
     }
 
@@ -439,9 +464,16 @@ final class Rig {
     // Blackout (black), Flash (white) or house lights (warm white), over the look. Black and white:
     // the lamp streams them every tick, the bulb gets them once (off with no fade, or white at full).
     // House lights go to each light once as its own white, which it holds.
-    enum Override { case black, white, house }
+    enum Override { case black, white, house, idle }
+    // With no music the lights stay with the show as a dim glow in its colours, breathing slowly,
+    // instead of going back to how they were (often bright white).
+    var idleGlow = UserDefaults.standard.object(forKey: "idleGlow") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(idleGlow, forKey: "idleGlow") }
+    }
     // Strobe: lit for 50 ms on each beat, counted on from the last kick at the song's beat.
     private var lastHeard = 0.0
+    // The beat as the hits land: when the last kick lands and the beat's period (0 unknown).
+    var beatGrid: (Double, Double) { (lastHeard, lastPeriod > 0.25 ? lastPeriod : 0) }
     private var strobeLit: Bool {
         let beat = lastPeriod > 0.25 ? lastPeriod : 0.5
         return (Sync.now - lastHeard).truncatingRemainder(dividingBy: beat) < 0.05
@@ -473,12 +505,35 @@ final class Rig {
             case .house:
                 matter.white(f.address, kelvin: Self.houseKelvin, level: max(0.01, level), fade: 0.6)
                 houseSent[f.id] = level
+            case .idle: break  // idle(_:) sets it
             }
             live[f.id] = [o == .white ? RGB(255, 255, 255) : o == .black ? .black : Self.houseColour.scaled(level)]
         }
         if o != .house { houseSent[f.id] = nil }
     }
     private var houseSent: [String: Double] = [:]  // the level a bulb was last given for house lights
+
+    // The glow while the music's away: the look's first colour at a few percent, breathing over 8 s
+    // (a bulb holds it still: it can't take a frame a tick).
+    private func idle(_ f: Fixture, now: Date) {
+        let c = palette(for: f.settings.look).first ?? RGB(255, 0, 255)
+        let breath = 0.05 + 0.04 * (0.5 + 0.5 * sin(now.timeIntervalSince1970 * 2 * .pi / 8))
+        let lit = c.scaled(breath * Double(f.settings.brightness) / 100)
+        switch f.kind {
+        case .govee:
+            if overridden[f.id] == .house { govee.house(f.address, on: false) }
+            overridden[f.id] = .idle
+            send(f, [RGB](repeating: lit, count: f.segments), raw: true)
+        case .dmx:
+            overridden[f.id] = .idle
+            send(f, [lit], raw: true)
+        case .matter:
+            guard overridden[f.id] != .idle else { return }
+            overridden[f.id] = .idle
+            matter.look(f.address, c, level: 0.07, fade: 2)
+            live[f.id] = [c.scaled(0.07)]
+        }
+    }
 
     private func start(_ f: Fixture) {
         switch f.kind {
@@ -504,6 +559,9 @@ final class Rig {
         let now = Date(), dt = now.timeIntervalSince(lastTick)
         lastTick = now
         dmx.strobing = plan.strobe && !plan.blackout
+        // The slowest light in the show, and TILES, for Sync to land every output together.
+        Sync.own("the lights", plan.lampsOn ? plan.fixtures.filter { driving.contains($0.id) }.map(own).max() : nil)
+        Sync.own("TILES", plan.lampsOn && tiles.on ? tilesOwn : nil)
         let r = analyzer.reading
         quietFor = r.playing ? 0 : quietFor + dt
         let loud = r.playing ? Double(r.bands.reduce(0) { $0 + Int($1) }) / Double(255 * r.bands.count) : 0
@@ -527,9 +585,11 @@ final class Rig {
         preview.sub = sub
         let shown = preview.frame(dt: dt, energy: r.playing ? energy : 0.35)
 
+        let resting = idleGlow && plan.lampsOn && !plan.house && !r.playing && quietFor >= 10
         for f in plan.fixtures {
             let on = (plan.lampsOn || plan.house) && f.settings.on && !f.held
-            let want = on && (plan.house || r.playing || (driving.contains(f.id) && quietFor < 10))  // ten quiet seconds, then back as they were
+            // Ten quiet seconds, then a dim glow (or, with that off, back as they were).
+            let want = on && (plan.house || r.playing || resting || (driving.contains(f.id) && quietFor < 10))
             if !want {
                 if driving.remove(f.id) != nil && !f.held { stop(f) }
                 continue
@@ -537,6 +597,10 @@ final class Rig {
             if driving.insert(f.id).inserted { start(f) }
             if plan.blackout || plan.flash || plan.strobe || plan.house {
                 override(f, plan.blackout ? .black : plan.flash ? .white : plan.strobe ? (strobeLit ? .white : .black) : .house)
+                continue
+            }
+            if resting {
+                idle(f, now: now)
                 continue
             }
             if let was = overridden.removeValue(forKey: f.id) {  // back from an override: the look's colour and level again

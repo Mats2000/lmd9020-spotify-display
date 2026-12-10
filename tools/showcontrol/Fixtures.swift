@@ -16,11 +16,15 @@ struct FixtureSettings: Codable, Equatable {
     var brightness = 100            // %, on top of the look's own rhythm
     var kick = 100                  // % of the kick's flash: 0 follows the music without it
     var mirror: String?             // another light's id: this one shows exactly what it shows
+    // Which band flashes it ("lows", "mids", "highs", "none") and which add sparkle; nil: the
+    // autopilot's choice (or the usual: punch on the lows, sparkle on the mids and highs).
+    var punch: String?
+    var sparkle: [String]?
 
     init() {}
 
     // Older saves had no look of their own (a shared one by id) and no kick: filled in.
-    private enum Keys: String, CodingKey { case on, look, brightness, kick, lookID, bulb, mirror }
+    private enum Keys: String, CodingKey { case on, look, brightness, kick, lookID, bulb, mirror, punch, sparkle }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
         on = try c.decodeIfPresent(Bool.self, forKey: .on) ?? true
@@ -28,6 +32,8 @@ struct FixtureSettings: Codable, Equatable {
         kick = try c.decodeIfPresent(Int.self, forKey: .kick) ?? 100
         bulb = try c.decodeIfPresent(BulbStyle.self, forKey: .bulb)
         mirror = try c.decodeIfPresent(String.self, forKey: .mirror)
+        punch = try c.decodeIfPresent(String.self, forKey: .punch)
+        sparkle = try c.decodeIfPresent([String].self, forKey: .sparkle)
         if let l = try c.decodeIfPresent(LampLook.self, forKey: .look) {
             look = l
         } else {
@@ -44,6 +50,8 @@ struct FixtureSettings: Codable, Equatable {
         try c.encode(kick, forKey: .kick)
         try c.encodeIfPresent(bulb, forKey: .bulb)
         try c.encodeIfPresent(mirror, forKey: .mirror)
+        try c.encodeIfPresent(punch, forKey: .punch)
+        try c.encodeIfPresent(sparkle, forKey: .sparkle)
     }
 }
 

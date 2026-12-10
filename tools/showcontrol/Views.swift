@@ -12,6 +12,7 @@ struct RootView: View {
             Group {
                 switch show.page {
                 case .home: HousePage(show: show)
+                case .hits: HitsPage(show: show)
                 case .live: LivePage(show: show)
                 case .lights: LightsPage(show: show)
                 case .display: DisplayPage(show: show)
@@ -93,12 +94,17 @@ struct DisplayPage: View {
                     ScreenCard(name: "This Mac", on: show.screenOpen,
                                line: show.screenOpen ? (Self.screenScenes.first { $0.0 == show.screenScene }?.1 ?? "") : "Closed",
                                chosen: show.screenTab == .mac) { show.screenTab = .mac }
+                    let projector = show.osc.projectorStates.first?.state
+                    ScreenCard(name: "Projector", on: projector != nil,
+                               line: projector.map { $0.looks.indices.contains($0.look) ? $0.looks[$0.look] : $0.name } ?? "Not heard",
+                               chosen: show.screenTab == .projector) { show.screenTab = .projector }
                 }
                 .padding(.bottom, 32)
                 switch show.screenTab {
                 case .lmd: lmd
                 case .panel: PanelPage(panel: panel)
                 case .mac: screen
+                case .projector: ProjectorPage(osc: show.osc, autopilotLook: show.projectorLook)
                 }
                 Color.clear.frame(height: 40)
             }
@@ -130,6 +136,12 @@ struct DisplayPage: View {
                     SectionLabel(text: "Visualizer").padding(.bottom, 6)
                     ForEach(["Shuffle"] + styles + ["Off"], id: \.self) { s in
                         ListRow(title: s, chosen: show.styleName == s) { show.styleName = s }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionLabel(text: "In the cover's place").padding(.bottom, 6)
+                    ForEach(Array(["The album art", "1113, spinning", "A wire globe", "The Sentia E"].enumerated()), id: \.offset) { i, s in
+                        ListRow(title: s, chosen: show.lmdCover == i) { show.lmdCover = i }
                     }
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -569,6 +581,7 @@ struct LightsPage: View {
                 } else {
                     if f.kind == .matter { bulbStyle(f) }
                     if f.kind == .dmx { DMXSettings(show: show, id: f.id) }
+                    if f.settings.mirror == nil { BandChoice(show: show, f: f) }
                     if f.kind != .matter {
                         let leaders = show.fixtures.filter { $0.id != f.id && $0.kind != .matter && $0.settings.mirror == nil }
                         if !leaders.isEmpty {
@@ -709,6 +722,46 @@ struct LightsPage: View {
 }
 
 // A light in the row at the top: its name, its colours now, and whether it's in the show.
+// What a light follows: the band that flashes it (punch) and the bands that add sparkle; Auto
+// leaves it to the autopilot (or the usual).
+struct BandChoice: View {
+    @ObservedObject var show: Show
+    let f: Fixture
+    private static let names: [(Analyzer.Band, String)] = [(.lows, "Lows"), (.mids, "Mids"), (.highs, "Highs")]
+
+    var body: some View {
+        let (autoPunch, autoSparkle) = show.autoBands
+        let auto = "Auto (\(autoPunch.map { $0.rawValue.capitalized } ?? "none") · \(autoSparkle.isEmpty ? "no" : Self.names.filter { autoSparkle.contains($0.0) }.map(\.1).joined(separator: " + ")) sparkle)"
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "Reacts to")
+            HStack(spacing: 8) {
+                Text("Punch").font(.sora(12)).foregroundColor(Sentia.ink2).frame(width: 56, alignment: .leading)
+                Chip(title: "Auto", chosen: f.settings.punch == nil) { show.update(f.id) { $0.settings.punch = nil } }
+                ForEach(Self.names, id: \.1) { b, n in
+                    Chip(title: n, chosen: f.settings.punch == b.rawValue) { show.update(f.id) { $0.settings.punch = b.rawValue } }
+                }
+                Chip(title: "None", chosen: f.settings.punch == "none") { show.update(f.id) { $0.settings.punch = "none" } }
+            }
+            HStack(spacing: 8) {
+                Text("Sparkle").font(.sora(12)).foregroundColor(Sentia.ink2).frame(width: 56, alignment: .leading)
+                Chip(title: "Auto", chosen: f.settings.sparkle == nil) { show.update(f.id) { $0.settings.sparkle = nil } }
+                ForEach(Self.names, id: \.1) { b, n in
+                    let on = f.settings.sparkle?.contains(b.rawValue) ?? false
+                    Chip(title: n, chosen: on) {
+                        show.update(f.id) { x in
+                            var set = Set(x.settings.sparkle ?? [])
+                            if on { set.remove(b.rawValue) } else { set.insert(b.rawValue) }
+                            x.settings.sparkle = Self.names.map(\.0.rawValue).filter(set.contains)
+                        }
+                    }
+                }
+            }
+            Text(f.settings.punch == nil && f.settings.sparkle == nil ? auto : "Its own choice; Auto would be \(auto.dropFirst(5))")
+                .font(.soraLight(11)).foregroundColor(Sentia.ink2)
+        }
+    }
+}
+
 // A DMX light's own settings: its name, where it starts, and its channel layout.
 struct DMXSettings: View {
     @ObservedObject var show: Show

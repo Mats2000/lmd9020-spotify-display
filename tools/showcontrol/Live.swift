@@ -76,7 +76,11 @@ struct LivePage: View {
                 }
                 .frame(width: 120, height: 6)
             }
-            KickLamp(count: show.kicks)
+            HStack(spacing: 14) {
+                KickLamp(label: "Lows", count: show.kicks)
+                KickLamp(label: "Mids", count: show.midHits)
+                KickLamp(label: "Highs", count: show.highHits)
+            }
         }
         .padding(18)
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
@@ -352,12 +356,13 @@ struct DeskButton: View {
 
 // Lights up on each kick and falls away, so the show's beat can be seen at a glance.
 struct KickLamp: View {
+    var label = "Kick"
     let count: Int
     @State private var lit = 0.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionLabel(text: "Kick")
+            SectionLabel(text: label)
             Circle().fill(Sentia.magenta.opacity(0.15 + 0.85 * lit)).frame(width: 18, height: 18)
                 .overlay(Circle().stroke(Sentia.line, lineWidth: 1))
         }
@@ -401,12 +406,27 @@ struct SettingsPage: View {
                     }
                     .frame(width: 340, alignment: .leading)
                     VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            SectionLabel(text: "Listening to").padding(.bottom, 6)
+                            ListRow(title: "Spotify on this Mac", chosen: show.soundInput == nil) { show.soundInput = nil }
+                            ForEach(show.soundInputs) { i in
+                                ListRow(title: i.name, chosen: show.soundInput == i.id) { show.soundInput = i.id }
+                            }
+                            Text("A sound card's input (a mixer, a turntable) is already in the room, so nothing waits for the speakers.")
+                                .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 4)
+                        }
+                        .onAppear { show.refreshInputs() }
                         VStack(alignment: .leading, spacing: 10) {
                             SectionLabel(text: "Timing")
                             SentiaSlider(label: "In time with the speakers", low: .constant(-100), high: $show.trimMs,
                                          bounds: -100...400, range: false, unit: " ms")
                             Text(timingText).font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                            SentiaToggle(title: "Every output together", on: Binding(get: { Sync.together }, set: { Sync.together = $0; Sync.settle() }))
+                            Text(togetherText).font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
                         }
+                        OSCSettings(osc: show.osc)
+                        SentiaToggle(title: "A dim glow when the music stops", on: Binding(get: { show.rig.idleGlow }, set: { show.rig.idleGlow = $0 }))
                         SentiaToggle(title: "Open at login", on: Binding(get: { show.openAtLogin }, set: { show.setOpenAtLogin($0) }))
                     }
                     .frame(width: 420, alignment: .leading)
@@ -417,6 +437,19 @@ struct SettingsPage: View {
         }
     }
 
+    // What "together" is doing now (read each time the page draws, about once a second).
+    private var togetherText: String {
+        _ = show.speakerMs  // redrawn with the timing
+        let slow = Sync.slowest, ms = { (s: Double) in "\(Int((s * 1000).rounded())) ms" }
+        guard Sync.together else { return "Off: each output as fast as it can, so the slower ones land after the faster." }
+        if Sync.hitExtra < 0.005 { return "Everything lands with the sound: the slowest, \(slow.name.isEmpty ? "–" : slow.name) (\(ms(slow.seconds))), keeps up." }
+        if Sync.beat > 0.25 && Sync.hitExtra > 0.06 {
+            let beats = Int((Sync.hitExtra / Sync.beat).rounded())
+            return "\(slow.name.capitalized) needs \(ms(slow.seconds)): every hit lands \(beats) beats later, together and in time with the music; the running feeds wait \(ms(Sync.feedExtra))."
+        }
+        return "\(slow.name.capitalized) needs \(ms(slow.seconds)): everything waits \(ms(Sync.hitExtra)) so it all lands together."
+    }
+
     private var timingText: String {
         let t = show.timing
         var text = "The speakers add \(show.speakerMs) ms; everything is held back to match, plus this. The music reaches the app \(t.captureMs) ms after Spotify plays it; kicks reach the lamp \(t.lampMs) ms after you hear them"
@@ -424,5 +457,39 @@ struct SettingsPage: View {
         text += "."
         if t.ahead { text += " The kick pattern repeats (\(t.hitPercent)% guessed right): kicks go out ahead." }
         return text
+    }
+}
+
+// The show as OSC, for Notch: on or off, where to, and how early (Notch and the projector's own lag).
+struct OSCSettings: View {
+    let osc: OSCOut
+    @State private var on = false
+    @State private var host = ""
+    @State private var port = ""
+    @State private var delay = 0
+    @State private var projectors: [String] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(text: "OSC (Notch)")
+            SentiaToggle(title: on ? "Sending the show" : "Off", on: Binding(get: { on }, set: { on = $0; osc.enabled = $0 }))
+            HStack(spacing: 8) {
+                TextField("Notch's address (127.0.0.1)", text: $host, onCommit: { osc.host = host.trimmingCharacters(in: .whitespaces) })
+                    .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 220, height: 30)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                TextField("port", text: $port, onCommit: { if let p = Int(port), (1...65535).contains(p) { osc.port = p } })
+                    .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 80, height: 30)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+            }
+            SentiaSlider(label: "Sent early, for Notch and the projector", low: .constant(0),
+                         high: Binding(get: { delay }, set: { delay = $0; osc.delayMs = $0 }), bounds: 0...300, range: false, unit: " ms")
+            Text(projectors.isEmpty ? "No projector laptop heard (TILES Belt finds Show Control by itself)."
+                 : "Also sending to the projector at \(projectors.joined(separator: ", ")).")
+                .font(.sora(12)).foregroundColor(Sentia.ink2)
+                .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in projectors = osc.projectors }
+            Text("/sc/lows, /sc/mids, /sc/highs: levels 0-1, 60 a second. /sc/kick, /sc/snare, /sc/hat, /sc/bass: each hit's strength as it's heard. /sc/bpm, /sc/playing, /sc/flash, /sc/blackout, /sc/look, /sc/colour1-3 (r g b 0-1): when they change and every 2 s.")
+                .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { (on, host, port, delay) = (osc.enabled, osc.host, String(osc.port), osc.delayMs) }
     }
 }

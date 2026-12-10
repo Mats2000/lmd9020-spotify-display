@@ -89,7 +89,9 @@ enum Sync {
     private static var checked = Date.distantPast
     private static let queue = DispatchQueue(label: "sync", qos: .userInteractive)
 
+    static var live = false  // the music is from a sound card, already in the room: no speakers to wait for
     static var speakerDelay: Double {
+        if live { return 0 }
         if Date().timeIntervalSince(checked) > 2 {
             checked = Date()
             speakers = outputLatency()
@@ -103,9 +105,11 @@ enum Sync {
     // The clock capture timestamps are on, in seconds.
     static var now: Double { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
 
-    // Runs `work` once the sound has caught up, given how long this output takes itself.
-    static func later(own: Double, _ work: @escaping () -> Void) {
-        let wait = speakerDelay + trim - own - captureLag
+    // Runs `work` once the sound has caught up, given how long this output takes itself. A hit (a
+    // kick, snare, hat, swell, flash) takes the hits' shared extra, a feed (the display's bands, the
+    // lamps' running frames) the feeds'.
+    static func later(own: Double, hit: Bool = false, _ work: @escaping () -> Void) {
+        let wait = speakerDelay + trim - own - captureLag + (hit ? hitExtra : feedExtra)
         if wait <= 0.002 {
             work()
         } else {
@@ -113,8 +117,49 @@ enum Sync {
         }
     }
 
-    // When a sound Spotify played at `played` (capture clock) is heard.
-    static func heard(_ played: Double) -> Double { played + speakerDelay + trim }
+    // When a sound Spotify played at `played` (capture clock) is heard, as the hits land.
+    static func heard(_ played: Double) -> Double { played + speakerDelay + trim + hitExtra }
+
+    // MARK: Every output together
+
+    // Each output's own delay (s) while it's in the show; nil when it isn't.
+    private static let lock = NSLock()
+    private static var owns: [String: Double] = [:]
+    static func own(_ name: String, _ seconds: Double?) {
+        lock.lock()
+        owns[name] = seconds
+        lock.unlock()
+    }
+    static var together = UserDefaults.standard.object(forKey: "together") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(together, forKey: "together") }
+    }
+    static var beat = 0.0  // the beat's period while the tempo is sure (else 0)
+    // How much later than the sound everything lands so the slowest output keeps up: the hits, and
+    // the feeds (which never move by beats, so they don't trail the music).
+    private(set) static var hitExtra = 0.0, feedExtra = 0.0
+    private(set) static var slowest = (name: "", seconds: 0.0)
+
+    // Once a second: the slowest output against the time the speakers give. Short of it by 60 ms or
+    // less, everything waits that much (not to be seen); more (a Matter bulb), the hits land whole
+    // beats later instead, two at a time so a snare stays on the backbeat: displaced, but in time
+    // with the music, and all together. Without a sure tempo, they just wait for the slowest.
+    static func settle() {
+        lock.lock()
+        let top = owns.max { $0.value < $1.value }
+        lock.unlock()
+        slowest = (top?.key ?? "", top?.value ?? 0)
+        let late = slowest.seconds - (speakerDelay + trim - captureLag)
+        var feed = 0.0, hit = 0.0
+        if together && late > 0.005 {
+            feed = min(late, 0.06)
+            hit = late <= 0.06 ? late : beat > 0.25 ? (late / (2 * beat)).rounded(.up) * 2 * beat : late
+        }
+        // Only a real change moves it, so the lights don't wander with every measurement.
+        guard abs(hit - hitExtra) > 0.015 || abs(feed - feedExtra) > 0.015 else { return }
+        (hitExtra, feedExtra) = (hit, feed)
+        Capture.note(String(format: "together: slowest %@ %.0f ms, the speakers give %.0f ms; hits +%.0f ms, feeds +%.0f ms (beat %.0f ms)",
+                            slowest.name, slowest.seconds * 1000, (speakerDelay + trim - captureLag) * 1000, hit * 1000, feed * 1000, beat * 1000))
+    }
 
     private static func outputLatency() -> Double {
         var device = AudioObjectID(0)
@@ -164,7 +209,7 @@ final class NowPlayingWatcher {
     private(set) var position = 0.0, length = 0.0  // seconds into the song, and its length
     var onNewTrack: ((Track, CGImage?) -> Void)?
 
-    private let script = NSAppleScript(source: """
+    private static let source = """
         if application "Spotify" is running then
             tell application "Spotify"
                 if player state is stopped then return "stopped"
@@ -174,13 +219,40 @@ final class NowPlayingWatcher {
             end tell
         end if
         return "stopped"
-        """)
+        """
 
+    // Asked off the main thread (osascript), so the app never freezes while macOS waits on you to
+    // let it control Spotify; `askingSince` says a question is still out.
+    private let asking = DispatchQueue(label: "spotify")
+    private(set) var askingSince: Date?
     func poll() {
-        var error: NSDictionary?
-        let result = script?.executeAndReturnError(&error)
-        reachable = error == nil
-        guard let text = result?.stringValue else { return }
+        guard askingSince == nil else { return }
+        askingSince = Date()
+        asking.async {
+            let (text, ok) = Self.ask()
+            DispatchQueue.main.async {
+                self.askingSince = nil
+                self.apply(text, ok)
+            }
+        }
+    }
+
+    private static func ask() -> (String?, Bool) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        p.arguments = source.components(separatedBy: "\n").flatMap { ["-e", $0] }
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = Pipe()
+        do { try p.run() } catch { return (nil, false) }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return (String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines), p.terminationStatus == 0)
+    }
+
+    private func apply(_ result: String?, _ ok: Bool) {
+        reachable = ok
+        guard let text = result else { return }
         let parts = text.components(separatedBy: "\n")
         playing = parts.first == "playing"
         paused = parts.first == "paused"

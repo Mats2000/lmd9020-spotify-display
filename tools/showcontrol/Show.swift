@@ -10,7 +10,7 @@ let schemes = ["Cover Colours", "Sentia", "Ice", "Amber", "Soft Club"]  // Colou
 let oneColourScheme = "One Colour"  // the display's scheme 5, in Show.paletteColour
 
 final class Show: ObservableObject {
-    enum Page: String, CaseIterable { case home = "Home", live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", settings = "Settings" }
+    enum Page: String, CaseIterable { case home = "Home", live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", hits = "Hits", settings = "Settings" }
     // House: one calm page for every day (Home) and Settings. Show: the desk and every setting.
     enum Mode: String, CaseIterable { case house, show }
     @Published var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .house {
@@ -19,7 +19,7 @@ final class Show: ObservableObject {
             if !pages.contains(page) { page = pages[0] }
         }
     }
-    var pages: [Page] { mode == .house ? [.home, .settings] : [.live, .lights, .display, .tiles, .settings] }
+    var pages: [Page] { mode == .house ? [.home, .settings] : [.live, .lights, .display, .tiles, .hits, .settings] }
 
     @Published var page: Page = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .live {
         didSet { UserDefaults.standard.set(page.rawValue, forKey: "page"); wantFrames(); previewTimer() }
@@ -183,6 +183,9 @@ final class Show: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if !self.flash { tiles.flash(false) } }
     }
     @Published var kicks = 0  // counts up on each kick (the kick lamp)
+    @Published var midHits = 0  // each snare (its lamp)
+    @Published var highHits = 0  // each hat
+    let osc = OSCOut()  // the show's feed to Notch (or anything that takes OSC)
     // Each style's four macros (Autopilot.macroNames), 0-100.
     @Published var macros: [String: [Int]] {
         didSet {
@@ -301,6 +304,19 @@ final class Show: ObservableObject {
     @Published var screenScene = UserDefaults.standard.string(forKey: "screenScene") ?? "auto" {
         didSet { UserDefaults.standard.set(screenScene, forKey: "screenScene"); screenSettings() }
     }
+    // Where the music comes from: Spotify on this Mac, or a sound card's input (its unique ID).
+    @Published var soundInput: String? = UserDefaults.standard.string(forKey: "soundInput") {
+        didSet { UserDefaults.standard.set(soundInput, forKey: "soundInput"); inputFailedAt = .distantPast }
+    }
+    @Published var soundInputs: [SoundInput] = []
+    struct SoundInput: Identifiable, Equatable { let id: String, name: String }
+    func refreshInputs() { soundInputs = Capture.inputs().map { SoundInput(id: $0.id, name: $0.name) } }
+    var inputName: String { soundInputs.first { $0.id == soundInput }?.name ?? "the sound card" }
+    private var inputFailedAt = Date.distantPast
+    // What stands in the cover's place on the display while the visualizer runs (a CoverKind).
+    @Published var lmdCover = UserDefaults.standard.integer(forKey: "lmdCover") {
+        didSet { UserDefaults.standard.set(lmdCover, forKey: "lmdCover") }
+    }
     @Published var screenRes = UserDefaults.standard.object(forKey: "screenRes") as? Int ?? 240 {
         didSet { UserDefaults.standard.set(screenRes, forKey: "screenRes"); screenSettings() }
     }
@@ -324,10 +340,23 @@ final class Show: ObservableObject {
     }
     // The LED panel on Bluetooth (Panel.swift), and which screen the Screens page has open.
     let panel = PanelShow()
-    enum ScreenTab: String, CaseIterable { case lmd, panel, mac }
+    enum ScreenTab: String, CaseIterable { case lmd, panel, mac, projector }
     @Published var screenTab = ScreenTab(rawValue: UserDefaults.standard.string(forKey: "screenTab") ?? "") ?? .lmd {
         didSet { UserDefaults.standard.set(screenTab.rawValue, forKey: "screenTab"); previewTimer() }
     }
+    // The bands the lights follow by the autopilot's style (each light may choose its own): Club
+    // punches on the kick and sparkles on the hats, Lounge never punches, Rave sparkles on
+    // everything above the kick, Dubstep on the snares; without the autopilot, the usual.
+    var autoBands: (Analyzer.Band?, Set<Analyzer.Band>) {
+        switch autopilot {
+        case .club: return (.lows, [.highs])
+        case .lounge: return (nil, [.highs])
+        case .rave: return (.lows, [.mids, .highs])
+        case .dubstep: return (.lows, [.mids])
+        case nil: return (.lows, [.mids, .highs])
+        }
+    }
+
     private func panelDesk() { panel.desk(blackout: blackout, flash: flash, master: master) }
     private func panelSong() { panel.song(title: title, artist: artist, colours: screenColours) }
     private var screenColours: [RGB] {
@@ -407,6 +436,7 @@ final class Show: ObservableObject {
     }
 
     private let displayOwn = 0.045
+    private static let panelOwn = 0.09  // a brightness waits up to a frame between pictures
     private let screenOwn = 0.04  // a frame to draw, a frame for the compositor
 
     init() {
@@ -441,20 +471,28 @@ final class Show: ObservableObject {
         capture = Capture(analyzer: analyzer)
         rig = Rig(analyzer: analyzer)
         analyzer.onKick = { [weak self] s, played, period in
-            if screen.wanted { Sync.later(own: screenOwn) { DispatchQueue.main.async { screen.kick(s) } } }
+            if screen.wanted { Sync.later(own: screenOwn, hit: true) { DispatchQueue.main.async { screen.kick(s) } } }
             // The panel's brightness lands between two frames: up to one late, so it's sent ahead.
-            Sync.later(own: 0.09) { DispatchQueue.main.async { self?.panel.kick(s) } }
-            self?.analyzer.sendKick()
-            Sync.later(own: 0.05) { DispatchQueue.main.async { self?.sceneKick() } }
+            Sync.later(own: Self.panelOwn, hit: true) { DispatchQueue.main.async { self?.panel.kick(s) } }
+            // The display's kick goes in time with the rest (it used to go the moment it was found).
+            Sync.later(own: displayOwn, hit: true) { self?.analyzer.sendKick() }
+            self?.osc.hit(.lows, s, played: played)
+            Sync.later(own: 0.05, hit: true) { DispatchQueue.main.async { self?.sceneKick() } }
             self?.rig.kick(s, played: played, period: period)
         }
         analyzer.onBass = { [weak self] s, played in
-            if screen.wanted { Sync.later(own: screenOwn) { DispatchQueue.main.async { screen.swell(s) } } }
+            self?.osc.bass(s, played: played)
+            if screen.wanted { Sync.later(own: screenOwn, hit: true) { DispatchQueue.main.async { screen.swell(s) } } }
             self?.rig.bass(s, played: played)
         }
-        analyzer.onAccent = { [weak self] s in
-            if screen.wanted { Sync.later(own: screenOwn) { DispatchQueue.main.async { screen.accent(s) } } }
-            self?.rig.accent(s)
+        // Snares (mids) and hats (highs): their own hits for the lights, the screen and Notch.
+        for (band, hook) in [(Analyzer.Band.mids, \Analyzer.onMid), (.highs, \Analyzer.onHigh)] as [(Analyzer.Band, ReferenceWritableKeyPath<Analyzer, ((Float, Double) -> Void)?>)] {
+            analyzer[keyPath: hook] = { [weak self] s, played in
+                if screen.wanted { Sync.later(own: screenOwn, hit: true) { DispatchQueue.main.async { screen.accent(band == .highs ? s * 0.6 : s) } } }
+                self?.rig.hit(band, s, played: played)
+                self?.osc.hit(band, s, played: played)
+                Sync.later(own: 0) { DispatchQueue.main.async { if band == .mids { self?.midHits &+= 1 } else { self?.highHits &+= 1 } } }
+            }
         }
         // A Launchkey pad hit pokes the screen visualizer where it sits on the pads.
         rig.onPalette = { [weak self] p in
@@ -473,10 +511,12 @@ final class Show: ObservableObject {
         }
         analyzer.onImpact = { [weak self] in
             guard let self else { return }
-            Sync.later(own: self.displayOwn) { DispatchQueue.main.async { self.strike() } }
+            Sync.later(own: self.displayOwn, hit: true) { DispatchQueue.main.async { self.strike() } }
         }
         applyStyle()
         panel.reading = { [weak self] in self?.analyzer.reading ?? Analyzer.Reading() }
+        panel.beatGrid = { [weak self] in self?.rig.beatGrid ?? (0, 0) }
+        osc.reading = { [weak self] in self?.analyzer.reading ?? Analyzer.Reading() }
         panelDesk()
 
         rig.onFrames = { [weak self] frames, preview in
@@ -564,6 +604,45 @@ final class Show: ObservableObject {
         pushPlan()
         panel.autopilot = autopilot == nil ? nil : liveRecipe.map { Self.panelShow(for: $0, song: title) }
         screenPalette()  // the screens take the look's colours
+        projectorSync()
+    }
+
+    // The autopilot's look on the projector (TILES Belt), in step with the panel's: 1113 with 1113,
+    // the checkerboard with the keys, lightning with lightning... Nil while the autopilot's off.
+    var projectorLook: String? {
+        guard autopilot != nil, let shows = panel.autopilot else { return nil }
+        switch shows {
+        case .number: return "1113"
+        case .checker: return "Keys"
+        case .lightning: return "Lightning"
+        case .plasma, .fire, .warp: return "Trip"
+        case .tunnel: return "Cubes"
+        case .helix: return "Relief"
+        case .ripple: return "Rings"
+        case .elevator: return "Chevrons"
+        case .bars: return "Scanner"
+        case .sweep: return "Flip"
+        case .rise: return "Pads"
+        case .neon: return "Waves"
+        case .drip: return "Glide"
+        case .colours: return "Shards"
+        default: return "E"
+        }
+    }
+
+    // While the autopilot runs it has every projector: its look, Show Control's colours, its own
+    // changing off, the scene's pace and way round; put back whenever it drifts.
+    private func projectorSync() {
+        guard let want = projectorLook, let r = liveRecipe else { return }
+        let speed: Float = [0.25, 0.25, 0.5, 0.5, 1, 1][max(0, min(5, r.speed))]
+        let out = r.direction == .outward
+        for (ip, s) in osc.projectorStates {
+            if let i = s.looks.firstIndex(of: want), i != s.look { osc.control(ip, "/tb/look", [.int(Int32(i))]) }
+            if s.auto { osc.control(ip, "/tb/auto", [.int(0)]) }
+            if s.scheme != 0 { osc.control(ip, "/tb/scheme", [.int(0)]) }
+            if abs(s.speed - speed) > 0.01 { osc.control(ip, "/tb/speed", [.float(speed)]) }
+            if s.reverse != out { osc.control(ip, "/tb/reverse", [.int(out ? 1 : 0)]) }
+        }
     }
 
     // The autopilot's look on the panel: one of a few shows (loops, the song, the colours, the
@@ -638,7 +717,19 @@ final class Show: ObservableObject {
         if sleptPolls % 5 == 0 { watcher.poll() }
         rig.setSong(position: watcher.position, length: watcher.length, playing: watcher.playing)
         if shuffling && Date().timeIntervalSince(shuffledAt) > 60 { shuffle() }
-        let wanted = (analyzer.enabled || lampsOn) && (watcher.playing || !watcher.reachable)
+        // A sound card instead of Spotify: listened to whenever something wants the music.
+        let line = soundInput != nil
+        capture.input = soundInput
+        analyzer.lineIn = line
+        // 1113 on the panel: the display's cover spins 1113 with it (and the projector shows 1113).
+        analyzer.cover = autopilot != nil && panel.autopilot == .number ? 1 : UInt8(max(0, min(3, lmdCover)))
+        Sync.live = line
+        if capture.running && capture.listening != soundInput {
+            Task { await capture.stop() }
+        }
+        if line && soundInputs.isEmpty { refreshInputs() }
+        let musicOn = line ? analyzer.reading.playing : watcher.playing
+        let wanted = (analyzer.enabled || lampsOn) && (line || watcher.playing || !watcher.reachable)
         if wanted {
             quietSince = nil
             startCapture()
@@ -653,7 +744,7 @@ final class Show: ObservableObject {
                 }
             }
         }
-        panel.playing(watcher.playing)
+        panel.playing(musicOn)
         if let id = pendingScene, Date() > pendingBy { pendingScene = nil; recall(id) }  // the kicks stopped
         displayAddress = link.address
         displayHeard = Date().timeIntervalSince(link.heardAt) < 10
@@ -662,6 +753,16 @@ final class Show: ObservableObject {
         speakerMs = Int(Sync.speakerDelay * 1000)
         if tilesName != rig.tiles.name { tilesName = rig.tiles.name }
         if dmxPort != rig.dmx.port { dmxPort = rig.dmx.port }
+        // Every output's own delay while it's in the show, for Sync to land them together.
+        Sync.own("the display", displayHeard && analyzer.enabled ? displayOwn : nil)
+        Sync.own("this Mac's screen", screenOpen ? screenOwn : nil)
+        Sync.own("the LED panel", panel.connected && panel.kickDepth > 0 ? (panel.panel.viaBridge ? 0.04 : Self.panelOwn) : nil)
+        Sync.own("Notch", osc.active ? Double(osc.delayMs) / 1000 : nil)
+        Sync.beat = timing.period > 0.25 ? timing.period : 0
+        Sync.settle()
+        projectorSync()
+        osc.state(bpm: timing.period > 0.25 ? 60 / timing.period : 0, playing: timing.playing, flash: flash, blackout: blackout,
+                  look: liveRecipe?.name ?? styleName, colours: screenColours)
         if launchkeyName != rig.launchkey.name { launchkeyName = rig.launchkey.name }
         deskSync()  // what the window or the phone changed, on the desk pads within a second
         openAtLogin = SMAppService.mainApp.status == .enabled
@@ -670,9 +771,18 @@ final class Show: ObservableObject {
         let rest = now.timeIntervalSince(busyAt) > 180
         if rest != asleep { asleep = rest }
         let r = analyzer.reading
-        if needsPermission { status = "Needs permission to record system audio" }
+        if line {
+            status = needsPermission ? "Needs permission to use the sound card (Privacy & Security → Microphone)"
+                : !capture.running ? (starting ? "Starting…" : wanted ? "\(inputName) isn't connected" : "Not listening: the visualizer and the lights are off")
+                : r.playing ? "Listening to \(inputName)" : "\(inputName) is quiet"
+        }
+        else if needsPermission { status = "Needs permission to record system audio" }
         else if asleep { status = "Asleep until Spotify plays" }
         else if r.playing { status = "Listening to Spotify" }
+        else if let asked = watcher.askingSince, Date().timeIntervalSince(asked) > 4 {
+            // macOS holds the question while it asks you (often behind other windows).
+            status = "Waiting on macOS: allow Show Control to control Spotify (Privacy & Security → Automation)"
+        }
         else if starting && Date().timeIntervalSince(startingSince) > 6 {
             // macOS holds the capture while it asks (often behind other windows), and an app rebuilt
             // with a new signature can lose its permission.
@@ -682,7 +792,7 @@ final class Show: ObservableObject {
     }
 
     private func startCapture() {
-        guard !capture.running, !starting else { return }
+        guard !capture.running, !starting, Date().timeIntervalSince(inputFailedAt) > 5 else { return }
         starting = true
         startingSince = Date()
         Task {
@@ -691,7 +801,10 @@ final class Show: ObservableObject {
                 try await capture.start()
                 await MainActor.run { self.needsPermission = false }
             } catch CaptureError.noSpotify, CaptureError.noDisplay {
+            } catch CaptureError.noInput {
+                await MainActor.run { self.inputFailedAt = Date() }
             } catch {
+                await MainActor.run { self.inputFailedAt = Date() }
                 await MainActor.run { self.needsPermission = true }
             }
         }
@@ -702,6 +815,7 @@ final class Show: ObservableObject {
         guard windowVisible, page == .display, screenTab == .lmd else { return }
         let r = analyzer.reading
         lmd_demo_set_playing(watcher.playing ? 1 : 0, watcher.paused ? 1 : 0)
+        lmd_demo_set_cover(Int32(max(0, min(3, lmdCover))), soundInput != nil ? 1 : 0)
         let now = Date(), c = Calendar.current.dateComponents([.hour, .minute, .weekday, .month, .day], from: now)
         let ms = UInt32(truncatingIfNeeded: Int(now.timeIntervalSince(started) * 1000))
         r.bands.withUnsafeBufferPointer { b in
@@ -899,6 +1013,7 @@ final class Show: ObservableObject {
         p.blackout = blackout
         p.flash = flash
         p.strobe = strobe
+        (p.punch, p.sparkle) = autoBands
         p.house = house
         p.houseLevel = Double(master) / 100
         if master < 100 {
