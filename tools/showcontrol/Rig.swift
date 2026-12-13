@@ -22,6 +22,7 @@ final class Rig {
         var sparkle: Set<Analyzer.Band> = [.mids, .highs]
         var house = false
         var houseLevel = 1.0
+        var master = 1.0  // already in every light's brightness
     }
     struct Timing: Equatable {
         var captureMs = 0, bufferMs = 0
@@ -451,9 +452,11 @@ final class Rig {
     private func send(_ f: Fixture, _ frame: [RGB], raw: Bool = false) {
         let colours = raw ? frame : frame.map { $0.scaled(Double(f.settings.brightness) / 100) }
         put(f, colours)
-        // Lights mirroring this one show the same, stretched to their own segments.
+        // Its family (the lights mirroring it) shows the same, stretched to their own segments, at
+        // their own brightness (the master is in the colours already).
         for m in plan.fixtures where m.settings.mirror == f.id && m.id != f.id && driving.contains(m.id) && m.kind != .matter {
-            put(m, Self.stretch(colours, to: m.kind == .govee ? m.segments : 1))
+            let own = raw ? 1 : min(1, Double(m.settings.brightness) / 100 / max(0.01, plan.master))
+            put(m, Self.stretch(colours, to: m.kind == .govee ? m.segments : 1).map { $0.scaled(own) })
         }
     }
     private func put(_ f: Fixture, _ colours: [RGB]) {
@@ -473,10 +476,18 @@ final class Rig {
     // Strobe: lit for 50 ms on each beat, counted on from the last kick at the song's beat.
     private var lastHeard = 0.0
     // The beat as the hits land: when the last kick lands and the beat's period (0 unknown).
-    var beatGrid: (Double, Double) { (lastHeard, lastPeriod > 0.25 ? lastPeriod : 0) }
+    var beatGrid: (Double, Double) {
+        if let t = tapped { return t }
+        return (lastHeard, lastPeriod > 0.25 ? lastPeriod : 0)
+    }
+    // From TILES' desk: a tapped tempo (a tap's time on Sync's clock, the beat) over the music's;
+    // Flash's level, Strobe's flashes a beat, and the light patterns' speed (½, 1, 2).
+    var tapped: (Double, Double)?
+    var flashLevel = 1.0, strobeDivide = 1.0, speed = 1.0
     private var strobeLit: Bool {
-        let beat = lastPeriod > 0.25 ? lastPeriod : 0.5
-        return (Sync.now - lastHeard).truncatingRemainder(dividingBy: beat) < 0.05
+        let (at, period) = beatGrid
+        let beat = (period > 0.25 ? period : 0.5) / max(1, strobeDivide)
+        return (Sync.now - at).truncatingRemainder(dividingBy: beat) < min(0.05, beat / 3)
     }
     static let houseKelvin = 2700, houseColour = RGB(255, 180, 110)
     private var overridden: [String: Override] = [:]
@@ -491,16 +502,17 @@ final class Rig {
             houseSent[f.id] = level
             live[f.id] = [RGB](repeating: Self.houseColour.scaled(level), count: f.segments)
         case (.dmx, _):
-            let c = o == .white ? RGB(255, 255, 255) : o == .black ? .black : Self.houseColour.scaled(level)
+            let c = o == .white ? RGB(255, 255, 255).scaled(flashLevel) : o == .black ? .black : Self.houseColour.scaled(level)
             send(f, [c], raw: true)
         case (.govee, _):
             if was == .house { govee.house(f.address, on: false) }
-            let c = o == .white ? RGB(255, 255, 255) : .black
+            if mirroring(f) { return }  // its main's frames reach it: twice would queue in the lamp
+            let c = o == .white ? RGB(255, 255, 255).scaled(flashLevel) : .black
             send(f, [RGB](repeating: c, count: f.segments), raw: true)
         case (.matter, _):
             guard was != o || (o == .house && houseSent[f.id] != level) else { return }
             switch o {
-            case .white: matter.look(f.address, RGB(255, 255, 255), level: 1, fade: 0)
+            case .white: matter.look(f.address, RGB(255, 255, 255), level: flashLevel, fade: 0)
             case .black: matter.off(f.address)
             case .house:
                 matter.white(f.address, kelvin: Self.houseKelvin, level: max(0.01, level), fade: 0.6)
@@ -523,9 +535,11 @@ final class Rig {
         case .govee:
             if overridden[f.id] == .house { govee.house(f.address, on: false) }
             overridden[f.id] = .idle
+            if mirroring(f) { return }
             send(f, [RGB](repeating: lit, count: f.segments), raw: true)
         case .dmx:
             overridden[f.id] = .idle
+            if mirroring(f) { return }
             send(f, [lit], raw: true)
         case .matter:
             guard overridden[f.id] != .idle else { return }
@@ -620,7 +634,7 @@ final class Rig {
             let struck = now.timeIntervalSince(impactAt)
             if struck < 0.45 {
                 if f.kind != .matter {
-                    let w = lightning(struck), frame = e.frame(dt: dt, energy: energy).map { $0.scaled(Double(f.settings.brightness) / 100) }
+                    let w = lightning(struck), frame = e.frame(dt: dt * speed, energy: energy).map { $0.scaled(Double(f.settings.brightness) / 100) }
                     send(f, frame.map { RGB.mix($0, RGB(255, 255, 255), w) }, raw: true)
                 } else {
                     override(f, .white)
@@ -629,12 +643,12 @@ final class Rig {
             }
             switch f.kind {
             case .govee:
-                let frame = e.frame(dt: dt, energy: energy)
+                let frame = e.frame(dt: dt * speed, energy: energy)
                 // Right after a kick's own frame, this one waits: more than the lamp takes would queue in it.
                 guard now.timeIntervalSince(lastKickFrame) > 0.025 else { continue }
                 Sync.later(own: goveeOwn) { [weak self] in self?.send(f, frame) }
             case .dmx:
-                let frame = e.frame(dt: dt, energy: energy)
+                let frame = e.frame(dt: dt * speed, energy: energy)
                 Sync.later(own: dmxOwn) { [weak self] in self?.queue.async { self?.send(f, frame) } }
             case .matter:
                 tickMatter(f, e, now: now, dt: dt)
@@ -678,7 +692,7 @@ final class Rig {
     // A Matter light: a new colour every few beats (faster with the look's speed), and its level
     // following the music between kicks.
     private func tickMatter(_ f: Fixture, _ e: LampEngine, now: Date, dt: Double) {
-        _ = e.frame(dt: dt, energy: energy)
+        _ = e.frame(dt: dt * speed, energy: energy)
         let l = f.settings.look, base = level(f), id = f.address
         if f.settings.bulbStyle == .wash { return washMatter(f, e, now: now) }
         if f.settings.bulbStyle == .drift { return driftMatter(f, e, now: now) }

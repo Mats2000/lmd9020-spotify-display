@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Show desk · TILES unit 4</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@500;600&family=Sora:wght@300;400&display=swap" rel="stylesheet">
+<style>
+  @page { size: A4 landscape; margin: 0; }
+  :root { --ink: #171d3a; --ink-light: #e6e9f6; --ink2: #9ca3c6; --line: rgba(201,207,238,.16); --peri: #94abf9; --mag: #ff00ff; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { background: var(--ink); }
+  body { width: 297mm; height: 210mm; padding: 13mm 15mm; color: var(--ink-light); font: 300 11.5px/1.45 Sora, sans-serif;
+         display: grid; grid-template-columns: 1fr 62mm; grid-template-rows: auto 1fr auto; gap: 7mm 11mm; }
+  h1 { font: 600 30px/1 "Exo 2", sans-serif; letter-spacing: .02em; }
+  h2 { font: 500 13px/1 "Exo 2", sans-serif; letter-spacing: .08em; color: var(--ink2); margin-bottom: 4mm; }
+  header { grid-column: 1 / 3; display: flex; align-items: baseline; gap: 6mm; border-bottom: 1.5px solid var(--ink-light); padding-bottom: 4mm; }
+  header span { color: var(--ink2); font-size: 13px; }
+  .board { display: grid; grid-template-columns: 26mm repeat(6, 1fr); gap: 3.2mm; align-content: start; }
+  .keys { grid-column: 2 / 8; display: grid; grid-template-columns: repeat(6, 1fr); gap: 3.2mm; margin-bottom: 1.5mm; }
+  .key { display: flex; align-items: center; justify-content: center; gap: 2mm; height: 9mm; color: var(--ink2); font-size: 10.5px; }
+  .key svg { width: 5mm; height: 5mm; }
+  .row { font: 500 11px/1.25 "Exo 2", sans-serif; letter-spacing: .06em; color: var(--ink2); display: flex; align-items: center; }
+  .pad { border: 1px solid rgba(230,233,246,.55); border-radius: 3.2mm; height: 25mm; padding: 2.6mm 2.4mm; display: flex; flex-direction: column; justify-content: space-between; }
+  .pad b { font: 500 14px/1.1 "Exo 2", sans-serif; letter-spacing: .02em; }
+  .pad i { font-style: normal; color: var(--ink2); font-size: 9.5px; line-height: 1.3; }
+  .pad.soft b { color: var(--peri); }
+  aside { display: flex; flex-direction: column; gap: 7mm; }
+  .mini { display: grid; grid-template-columns: repeat(6, 1fr); gap: 1.4mm; width: 46mm; margin: 3mm 0 2mm; }
+  .mini div { height: 5.6mm; border: 1px solid rgba(230,233,246,.4); border-radius: 1.2mm; }
+  .mini .on { background: var(--mag); border-color: var(--mag); }
+  p + p { margin-top: 2mm; }
+  .mag { color: var(--mag); }
+  footer { grid-column: 1 / 3; border-top: 1px solid var(--line); padding-top: 3.5mm; color: var(--ink2); display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<header><h1>Show desk</h1><span>TILES unit 4 runs Show Control · lights, LED panel, LMD and projector</span></header>
+
+<section>
+  <div class="board">
+    <div></div>
+    <div class="keys">
+      <div class="key"><svg viewBox="0 0 20 20"><path d="M4 10h12" stroke="#9ca3c6" stroke-width="1.6" fill="none"/></svg>as always</div>
+      <div class="key"><svg viewBox="0 0 20 20"><path d="M4 10h12M10 4v12" stroke="#9ca3c6" stroke-width="1.6" fill="none"/></svg>as always</div>
+      <div class="key"><svg viewBox="0 0 20 20"><path d="M10 3l8 14H2z" stroke="#9ca3c6" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>modes</div>
+      <div class="key"><svg viewBox="0 0 20 20"><path d="M10 2l8 8-8 8-8-8z" stroke="#9ca3c6" stroke-width="1.6" fill="none" stroke-linejoin="round"/></svg>as always</div>
+      <div class="key"><svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="3" stroke="#9ca3c6" stroke-width="1.6" fill="none"/></svg>as always</div>
+      <div class="key"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" stroke="#9ca3c6" stroke-width="1.6" fill="none"/></svg>as always</div>
+    </div>
+
+    <div class="row">PROJECTOR<br>CUES</div>
+    <div class="pad"><b>Keys</b><i>+ checker</i></div>
+    <div class="pad"><b>1113</b><i>+ 1113</i></div>
+    <div class="pad"><b>Lightning</b><i>+ lightning</i></div>
+    <div class="pad"><b>Stars</b><i>+ warp</i></div>
+    <div class="pad"><b>Tunnel</b><i>+ tunnel</i></div>
+    <div class="pad"><b>Radar</b><i>+ sweep</i></div>
+
+    <div class="row">LIGHT<br>CUES</div>
+    <div class="pad soft"><b>Chase</b><i>every light</i></div>
+    <div class="pad soft"><b>Pulse</b><i>every light</i></div>
+    <div class="pad soft"><b>Strobe</b><i>every light</i></div>
+    <div class="pad soft"><b>Wash</b><i>every light</i></div>
+    <div class="pad soft"><b>Twinkle</b><i>every light</i></div>
+    <div class="pad soft"><b>Flow</b><i>every light</i></div>
+
+    <div class="row">AUTOPILOT</div>
+    <div class="pad"><b>Off</b><i>you drive</i></div>
+    <div class="pad"><b>Club</b><i>style</i></div>
+    <div class="pad"><b>Lounge</b><i>style</i></div>
+    <div class="pad"><b>Rave</b><i>style</i></div>
+    <div class="pad"><b>Dubstep</b><i>style</i></div>
+    <div class="pad soft"><b>Colours</b><i>Sentia → ice → sunset → cover → one colour</i></div>
+
+    <div class="row">LIVE</div>
+    <div class="pad"><b>Flash</b><i>hold · harder, brighter</i></div>
+    <div class="pad"><b>Strobe</b><i>hold · harder, faster</i></div>
+    <div class="pad"><b>Blackout</b><i>hit · two hits fade a bar</i></div>
+    <div class="pad"><b>Hologram</b><i>LMD centre: 1113 → globe → E</i></div>
+    <div class="pad"><b>Freeze</b><i>hold the autopilot's look</i></div>
+    <div class="pad"><b>Tap</b><i>4 taps: tempo · hold 2 s: the music's</i></div>
+  </div>
+</section>
+
+<aside>
+  <div>
+    <h2>GET IN</h2>
+    <p>Triangle, then column 4, row 3.</p>
+    <div class="mini">
+      <div></div><div></div><div></div><div></div><div></div><div></div>
+      <div></div><div></div><div></div><div></div><div></div><div></div>
+      <div></div><div></div><div></div><div class="on"></div><div></div><div></div>
+      <div></div><div></div><div></div><div></div><div></div><div></div>
+    </div>
+    <p>Controller mode only. Without Show Control the pads breathe violet.</p>
+  </div>
+  <div>
+    <h2>GET OUT</h2>
+    <p>Triangle, then any other mode.</p>
+  </div>
+  <div>
+    <h2>CUES</h2>
+    <p>Hit a cue to pin it over the autopilot. Hit it again to let go.</p>
+    <p>A projector cue brings its LED panel loop with it.</p>
+    <p>Lit full: on. Dim: ready.</p>
+  </div>
+  <div>
+    <h2>SET UP</h2>
+    <p>Show Control, TILES page: “Unit 4 can be the desk”, and the six cues of rows 1 and 2.</p>
+  </div>
+</aside>
+
+<footer><span>Show Control · TILES unit 4 · Show desk</span><span>Rows 1 and 2 as set on the TILES page</span></footer>
+</body>
+</html>

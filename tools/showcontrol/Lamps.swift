@@ -325,6 +325,8 @@ final class GoveeLamps {
     private var found: [String: Lamp] = [:]
     private var saved: [String: [String: Any]] = [:]
     private var live = Set<String>()
+    private var settled = Set<String>()  // has said it's on and full since the show took it
+    private var housed = Set<String>()   // in house lights: its level is the house's, not someone's
     var onFound: (() -> Void)?
     var onStatus: ((String, [String: Any]) -> Void)?  // a lamp in the show, as it says it is
 
@@ -360,6 +362,11 @@ final class GoveeLamps {
         send(#"{"msg":{"cmd":"scan","data":{"account_topic":"reserve"}}}"#, to: "239.255.255.250", port: 4001)
     }
 
+    // The same question to one address, for a lamp the group's scan doesn't reach.
+    func discover(at ip: String) {
+        send(#"{"msg":{"cmd":"scan","data":{"account_topic":"reserve"}}}"#, to: ip, port: 4001)
+    }
+
     func isLive(_ ip: String) -> Bool { lock.lock(); defer { lock.unlock() }; return live.contains(ip) }
 
     // Takes a lamp for the show: its own state read first (to put back), then on, full, streaming.
@@ -369,40 +376,84 @@ final class GoveeLamps {
         lock.unlock()
         guard fresh else { return }
         send(#"{"msg":{"cmd":"devStatus","data":{}}}"#, to: ip, port: 4003)
-        send(#"{"msg":{"cmd":"turn","data":{"value":1}}}"#, to: ip, port: 4003)
-        send(#"{"msg":{"cmd":"brightness","data":{"value":100}}}"#, to: ip, port: 4003)
-        razer(on: true, ip)
+        full(ip, after: 0.2)
+    }
+
+    // On, full, then streaming, spaced: a lamp sent them together drops the brightness (measured on
+    // an H6076 and an H607C: it played on at its old 40% and 15%).
+    private func full(_ ip: String, after: Double) {
+        let steps: [(Double, () -> Void)] = [
+            (0, { self.send(#"{"msg":{"cmd":"turn","data":{"value":1}}}"#, to: ip, port: 4003) }),
+            (0.2, { self.send(#"{"msg":{"cmd":"brightness","data":{"value":100}}}"#, to: ip, port: 4003) }),
+            (0.4, { self.razer(on: true, ip) }),
+        ]
+        for (t, step) in steps {
+            DispatchQueue.global().asyncAfter(deadline: .now() + after + t) {
+                self.lock.lock()
+                let go = self.live.contains(ip) && !self.housed.contains(ip)
+                self.lock.unlock()
+                if go { step() }
+            }
+        }
     }
 
     // Gives a lamp back as it was before the show.
     func stop(_ ip: String) {
+        let back = letGo([ip])
+        DispatchQueue.global().async { self.giveBack(back) }
+    }
+
+    private func letGo(_ ips: [String]) -> [String: [String: Any]] {
         lock.lock()
-        let was = live.remove(ip) != nil
-        let st = saved.removeValue(forKey: ip)
-        lock.unlock()
-        guard was else { return }
-        razer(on: false, ip)
-        guard let st else { return }
-        if let c = st["color"] as? [String: Any], let r = c["r"] as? Int, let g = c["g"] as? Int, let b = c["b"] as? Int {
-            let k = st["colorTemInKelvin"] as? Int ?? 0
-            send(#"{"msg":{"cmd":"colorwc","data":{"color":{"r":\#(r),"g":\#(g),"b":\#(b)},"colorTemInKelvin":\#(k)}}}"#, to: ip, port: 4003)
+        defer { lock.unlock() }
+        var back: [String: [String: Any]] = [:]
+        for ip in ips where live.remove(ip) != nil {
+            back[ip] = saved.removeValue(forKey: ip) ?? [:]
+            settled.remove(ip)
+            housed.remove(ip)
         }
-        if let level = st["brightness"] as? Int { send(#"{"msg":{"cmd":"brightness","data":{"value":\#(level)}}}"#, to: ip, port: 4003) }
-        if st["onOff"] as? Int == 0 { send(#"{"msg":{"cmd":"turn","data":{"value":0}}}"#, to: ip, port: 4003) }
+        return back
+    }
+
+    // Streaming off, colour, level, off if it was: spaced (see full), every lamp a step at a time.
+    private func giveBack(_ back: [String: [String: Any]]) {
+        guard !back.isEmpty else { return }
+        for ip in back.keys { razer(on: false, ip) }
+        let steps: [(String, [String: Any]) -> Void] = [
+            { ip, st in
+                guard let c = st["color"] as? [String: Any], let r = c["r"] as? Int, let g = c["g"] as? Int, let b = c["b"] as? Int else { return }
+                let k = st["colorTemInKelvin"] as? Int ?? 0
+                self.send(#"{"msg":{"cmd":"colorwc","data":{"color":{"r":\#(r),"g":\#(g),"b":\#(b)},"colorTemInKelvin":\#(k)}}}"#, to: ip, port: 4003)
+            },
+            { ip, st in
+                if let level = st["brightness"] as? Int { self.send(#"{"msg":{"cmd":"brightness","data":{"value":\#(level)}}}"#, to: ip, port: 4003) }
+            },
+            { ip, st in
+                if st["onOff"] as? Int == 0 { self.send(#"{"msg":{"cmd":"turn","data":{"value":0}}}"#, to: ip, port: 4003) }
+            },
+        ]
+        for step in steps {
+            usleep(200_000)
+            for (ip, st) in back where !isLive(ip) { step(ip, st) }  // unless the show has it again
+        }
+        usleep(50_000)
     }
 
     // House lights: streaming off and the lamp's own white at a colour temperature, held by the lamp
     // itself (nothing streams meanwhile); `on: false` streams again for the show.
     func house(_ ip: String, on: Bool, kelvin: Int = 2700, level: Int = 100) {
         guard isLive(ip) else { return }
+        lock.lock()
+        settled.remove(ip)
+        if on { housed.insert(ip) } else { housed.remove(ip) }
+        lock.unlock()
         if on {
             razer(on: false, ip)
             send(#"{"msg":{"cmd":"turn","data":{"value":1}}}"#, to: ip, port: 4003)
             send(#"{"msg":{"cmd":"colorwc","data":{"color":{"r":0,"g":0,"b":0},"colorTemInKelvin":\#(kelvin)}}}"#, to: ip, port: 4003)
             send(#"{"msg":{"cmd":"brightness","data":{"value":\#(max(1, min(100, level)))}}}"#, to: ip, port: 4003)
         } else {
-            send(#"{"msg":{"cmd":"brightness","data":{"value":100}}}"#, to: ip, port: 4003)
-            razer(on: true, ip)
+            full(ip, after: 0)
         }
     }
 
@@ -411,11 +462,13 @@ final class GoveeLamps {
         lock.lock()
         let was = live.remove(ip) != nil
         saved.removeValue(forKey: ip)
+        settled.remove(ip)
+        housed.remove(ip)
         lock.unlock()
         if was { razer(on: false, ip) }
     }
 
-    func stopAll() { for ip in lamps.keys { stop(ip) } }
+    func stopAll() { giveBack(letGo(Array(lamps.keys))) }  // waits: the app is quitting
 
     // Asks the lamps in the show how they are; replies go to onStatus.
     func checkStatus() {
@@ -473,10 +526,16 @@ final class GoveeLamps {
             let sender = String(cString: text)
             if msg["cmd"] as? String == "devStatus" {  // a lamp's own state, to put back later
                 lock.lock()
-                let first = live.contains(sender) && saved[sender] == nil
+                let ours = live.contains(sender) && !housed.contains(sender), first = ours && saved[sender] == nil
                 if first { saved[sender] = data }
+                let up = data["onOff"] as? Int == 1 && (data["brightness"] as? Int ?? 0) >= 95
+                let known = settled.contains(sender)
+                if ours && up { settled.insert(sender) }
                 lock.unlock()
-                if !first { onStatus?(sender, data) }
+                if ours && up && !known { Capture.note("govee: \(sender) is in the show, at full") }
+                guard ours, !first else { continue }
+                // Not full yet since the show took it: that's the lamp, not someone else. Asked again.
+                if known { onStatus?(sender, data) } else if !up { full(sender, after: 0) }
                 continue
             }
             guard msg["cmd"] as? String == "scan" else { continue }

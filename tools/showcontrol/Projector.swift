@@ -6,6 +6,7 @@ import SwiftUI
 
 struct ProjectorPage: View {
     let osc: OSCOut
+    var only: String?           // a projection of its own ("address:port"); nil: the L's projectors
     var autopilotLook: String?  // the autopilot's look, while it's running the projector
     @State private var list: [(ip: String, state: OSCOut.Projector)] = []
     @State private var chosen: String?
@@ -24,7 +25,10 @@ struct ProjectorPage: View {
                 }
                 Text("\(p.state.name) at \(p.ip) · \(p.state.w)×\(p.state.h) · \(p.state.fps) fps")
                     .font(.soraLight(12)).foregroundColor(Sentia.ink2)
-                if let a = autopilotLook {
+                if !p.state.belt {
+                    Text("Its own thing: the autopilot and the projector cues leave its look alone. It takes the kicks, the tempo, the colours, Flash and Blackout, and it has its own lane on the Live page.")
+                        .font(.sora(12)).foregroundColor(Sentia.inkLight).frame(width: 560, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                } else if let a = autopilotLook {
                     Text("The autopilot is running the projector (now \(a)), in step with the other screens. Turn it off on the Live page to choose here.")
                         .font(.sora(12)).foregroundColor(Sentia.inkLight)
                 }
@@ -42,23 +46,32 @@ struct ProjectorPage: View {
                             ListRow(title: name, chosen: p.state.scheme == i, trailing: { EmptyView() }) { send(p.ip, "/tb/scheme", [.int(Int32(i))]) }
                         }
                         SectionLabel(text: "Motion").padding(.top, 22).padding(.bottom, 6)
-                        toggle("A new look every 32 beats", p.state.auto) { send(p.ip, "/tb/auto", [.int($0 ? 1 : 0)]) }
-                        toggle("Out of the corner", p.state.reverse) { send(p.ip, "/tb/reverse", [.int($0 ? 1 : 0)]) }
-                        toggle("Shapes upright", p.state.upright) { send(p.ip, "/tb/upright", [.int($0 ? 1 : 0)]) }
+                        toggle(p.state.belt ? "A new look every 32 beats" : "Change its look by itself", p.state.auto) { send(p.ip, "/tb/auto", [.int($0 ? 1 : 0)]) }
+                        if p.state.belt {
+                            toggle("Out of the corner", p.state.reverse) { send(p.ip, "/tb/reverse", [.int($0 ? 1 : 0)]) }
+                            toggle("Shapes upright", p.state.upright) { send(p.ip, "/tb/upright", [.int($0 ? 1 : 0)]) }
+                        }
                         toggle("Low power (a slow computer)", p.state.low) { send(p.ip, "/tb/low", [.int($0 ? 1 : 0)]) }
-                        SectionLabel(text: "Tiles a beat").padding(.top, 14).padding(.bottom, 6)
+                        SectionLabel(text: p.state.belt ? "Tiles a beat" : "Speed").padding(.top, 14).padding(.bottom, 6)
                         HStack(spacing: 6) {
                             ForEach([0.125, 0.25, 0.5, 1, 2, 4] as [Float], id: \.self) { v in
                                 Chip(title: v < 1 ? "1/\(Int(1 / v))" : "\(Int(v))", chosen: abs(p.state.speed - v) < 0.01) { send(p.ip, "/tb/speed", [.float(v)]) }
                             }
                         }
-                        SentiaSlider(label: "Tiles across an arm", low: .constant(0),
-                                     high: Binding(get: { p.state.across }, set: { send(p.ip, "/tb/across", [.int(Int32($0))]) }),
-                                     bounds: 1...8, range: false).padding(.top, 14)
+                        if let k = p.state.kick {
+                            SentiaSlider(label: "Kick", low: .constant(0),
+                                         high: Binding(get: { Int((k * 100).rounded()) }, set: { send(p.ip, "/tb/kick", [.float(Float($0) / 100)]) }),
+                                         bounds: 0...200, range: false, unit: "%").padding(.top, 14)
+                        }
+                        if p.state.belt {
+                            SentiaSlider(label: "Tiles across an arm", low: .constant(0),
+                                         high: Binding(get: { p.state.across }, set: { send(p.ip, "/tb/across", [.int(Int32($0))]) }),
+                                         bounds: 1...8, range: false).padding(.top, 14)
+                        }
                     }
                     .frame(width: 300)
                 }
-                mapping(p)
+                if p.state.shape.count == 5 { mapping(p) }  // it says where it lies: it can be warped
             } else {
                 Text("No projector heard. Run TILES Belt (tools/showcontrol/processing) on a computer on this network: it finds Show Control by itself.")
                     .font(.sora(13)).foregroundColor(Sentia.ink2).frame(width: 520, alignment: .leading)
@@ -66,10 +79,13 @@ struct ProjectorPage: View {
         }
         .onReceive(tick) { _ in refresh() }
         .onAppear { refresh() }
+        .onChange(of: only) { _, _ in refresh() }
     }
 
     private func refresh() {
-        let l = osc.projectorStates
+        let belts = osc.belts, others = osc.others
+        let own = others.filter { $0.ip == only }
+        let l = !own.isEmpty ? own : !belts.isEmpty ? belts : Array(others.prefix(1))
         if l.map(\.ip) != list.map(\.ip) || l.map(\.state) != list.map(\.state) { list = l }
     }
 

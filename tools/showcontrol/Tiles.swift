@@ -41,7 +41,74 @@ final class TilesLink {
     init() {
         MIDIClientCreateWithBlock("Show Control" as CFString, &client) { [weak self] _ in self?.find() }
         MIDIOutputPortCreate(client, "TILES" as CFString, &port)
+        MIDIInputPortCreateWithProtocol(client, "TILES desk" as CFString, ._1_0, &inPort) { [weak self] list, _ in self?.read(list) }
         find()
+    }
+
+    // MARK: The desk: only TILES unit 4 ("SENTIA TILES 4"), its pads and keys in, its colours out
+    // (TilesDesk.swift; the firmware's side: services/README.md, "Show desk").
+
+    static let deskUnit = "SENTIA TILES 4"
+    private var inPort = MIDIPortRef()
+    private var deskOut: MIDIEndpointRef = 0, deskIn: MIDIEndpointRef = 0
+    private(set) var deskName: String?
+    // A note (24 pads, then the six keys) down or up with its velocity, or a pad's pressure (cc).
+    var onDesk: ((_ note: Int, _ down: Bool, _ velocity: Int) -> Void)?
+    var onDeskPressure: ((_ pad: Int, _ value: Int) -> Void)?
+
+    private func findDesk() {
+        func named(_ e: MIDIEndpointRef) -> String {
+            var cf: Unmanaged<CFString>?
+            MIDIObjectGetStringProperty(e, kMIDIPropertyDisplayName, &cf)
+            return (cf?.takeRetainedValue() as String?) ?? ""
+        }
+        let isUnit = { (n: String) in n.uppercased().contains(Self.deskUnit) && !n.uppercased().contains("DAW") }
+        var out: MIDIEndpointRef = 0, src: MIDIEndpointRef = 0, name: String?
+        for i in 0..<MIDIGetNumberOfDestinations() where isUnit(named(MIDIGetDestination(i))) { out = MIDIGetDestination(i); name = named(out); break }
+        for i in 0..<MIDIGetNumberOfSources() where isUnit(named(MIDIGetSource(i))) { src = MIDIGetSource(i); break }
+        lock.lock()
+        let was = deskIn
+        deskOut = out
+        deskIn = src
+        deskName = out != 0 && src != 0 ? name : nil
+        lock.unlock()
+        if was != src {
+            if was != 0 { MIDIPortDisconnectSource(inPort, was) }
+            if src != 0 { MIDIPortConnectSource(inPort, src, nil) }
+        }
+    }
+
+    private func read(_ list: UnsafePointer<MIDIEventList>) {
+        for packet in list.unsafeSequence() {
+            let word = packet.pointee.words.0
+            guard word >> 28 == 0x2 else { continue }  // MIDI 1.0 channel voice
+            let status = UInt8((word >> 16) & 0xFF), a = Int((word >> 8) & 0x7F), b = Int(word & 0x7F)
+            guard status & 0x0F == 15 else { continue }  // the desk's channel, 16
+            switch status & 0xF0 {
+            case 0x90: onDesk?(a, b > 0, b)
+            case 0x80: onDesk?(a, false, 0)
+            case 0xB0 where a < 24: onDeskPressure?(a, b)
+            default: break
+            }
+        }
+    }
+
+    // Every pad's colour (24, row by row from the top) and the underglow's; or the desk off.
+    func sendDesk(on: Bool, glow: RGB, pads: [RGB]) {
+        lock.lock()
+        let d = deskOut
+        lock.unlock()
+        guard d != 0 else { return }
+        var body: [UInt8] = [0x04, on ? 1 : 0, Self.seven(glow.r), Self.seven(glow.g), Self.seven(glow.b)]
+        for i in 0..<24 {
+            let c = i < pads.count ? pads[i] : .black
+            body += [Self.seven(c.r), Self.seven(c.g), Self.seven(c.b)]
+        }
+        let bytes: [UInt8] = [0xF0, 0x7D, 0x02] + body + [0xF7]
+        var list = MIDIPacketList()
+        let packet = MIDIPacketListInit(&list)
+        _ = MIDIPacketListAdd(&list, MemoryLayout<MIDIPacketList>.size, packet, 0, bytes.count, bytes)
+        MIDISend(port, d, &list)
     }
 
     // The TILES main MIDI port ("SENTIA TILES n MIDI"), looked up again whenever MIDI changes.
@@ -65,6 +132,7 @@ final class TilesLink {
         name = foundName
         modeSentAt = .distantPast
         lock.unlock()
+        findDesk()
     }
 
     func set(_ m: Mode) {

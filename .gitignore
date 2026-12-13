@@ -7,5 +7,5 @@ __pycache__/
 tools/showcontrol/build/
 panel-bridge/include/secrets.h
 tools/showcontrol/processing/export/
-tools/showcontrol/processing/TilesBelt/data/settings.json
+tools/showcontrol/processing/TilesBelt/data/settings*.json
 .DS_Store

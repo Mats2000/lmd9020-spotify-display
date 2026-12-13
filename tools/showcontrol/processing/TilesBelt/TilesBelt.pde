@@ -5,10 +5,12 @@
 
 import java.net.*;
 
-final int OSC_PORT = 7000;       // where Show Control's OSC comes in
+int oscPort = 7000;              // where Show Control's OSC comes in: the first free one from here, so
+DatagramSocket oscIn;            // a second copy (another projector on this computer) has its own
 final int ANNOUNCE_PORT = 4217;  // where Show Control listens for this sketch's announcement
 
-final String[] LOOKS = {"Keys", "E", "1113", "Chevrons", "Pads", "Flip", "Rings", "Waves", "Shards", "Lightning", "Trip", "Cubes", "Relief", "Glide", "Scanner"};
+final String[] LOOKS = {"Keys", "E", "1113", "Chevrons", "Pads", "Flip", "Rings", "Waves", "Shards", "Lightning", "Cubes", "Relief", "Scanner",
+                         "Pop", "Snake", "Glitch", "Stars", "Sonar", "Tunnel", "Radar"};
 final int FIELD = 7;  // from here on the looks use the whole L, not belts
 
 // The four TILES keys, from TILES' footprint (shared/footprint/tiles-face.svg), as outlines in a
@@ -58,6 +60,7 @@ volatile int quietSince = 0;  // when Show Control last said the music stopped
 float shown = 1;              // how much of the picture shows: down to black when the music's away
 volatile int[] scColours = {#FF00FF, #6A00FF, #00E0FF};
 
+float kickAmt = 1;  // how hard everything hits on the kick (Show Control: the scene's kick)
 float pos = 0, pulse = 0, snarePulse = 0, beats = 0;
 float nowS = 0;
 HashMap<Long, float[]> presses = new HashMap<Long, float[]>();  // the pads look: tile → {when, role}
@@ -85,12 +88,23 @@ PFont font;
 float m00, m01, m10, m11;
 
 // OpenGL, or Java's own drawing: some Linux graphics drivers leave an OpenGL window white, so
-// Linux draws without it unless settings say "gl": true (Trip then draws in blocks).
+// Linux draws without it unless settings say "gl": true.
 boolean gl;
 
+// The first copy keeps data/settings.json, the next ones a file each by their port.
+String settingsFile() { return sketchPath(oscPort == 7000 ? "data/settings.json" : "data/settings-" + oscPort + ".json"); }
+
 void settings() {
+  for (int p = 7000; p < 7010 && oscIn == null; p++) {
+    try {
+      oscIn = new DatagramSocket(p);
+      oscPort = p;
+    } catch (Exception e) {
+      println("Port " + p + " is taken, trying the next");
+    }
+  }
   // Full screen on the projector once set (F, then reopen).
-  JSONObject j = new File(sketchPath("data/settings.json")).exists() ? loadJSONObject(sketchPath("data/settings.json")) : null;
+  JSONObject j = new File(settingsFile()).exists() ? loadJSONObject(settingsFile()) : null;
   gl = j != null && j.hasKey("gl") ? j.getBoolean("gl") : platform != LINUX;
   String r = gl ? P2D : JAVA2D;
   if (j != null && j.getBoolean("full", false)) fullScreen(r, j.getInt("screen", 1));
@@ -139,7 +153,7 @@ void draw() {
     waves.add(new float[] {beats, kickStrength, 3});
     bolts.add(new Bolt(kickStrength, false));
     cubeKicks.add(beats);
-    shiftTo += 1.5;
+    sparseKick(kickStrength);
 
     flashX = random(max(hLen, T)); flashY = random(T);
     if (random(1) < 0.5) { flashX = random(T); flashY = random(max(vLen, T)); }
@@ -151,9 +165,10 @@ void draw() {
     waves.add(new float[] {beats, 0.5, 5});
     for (int i = 0; i < 2; i++) bolts.add(new Bolt(0.7, true));
     tick(2, 3);
+    sparseSnare();
   }
-  if (hats != seenHats) { seenHats = hats; tick(1, 6); }
-  pulse *= exp(-dt / 0.12);
+  if (hats != seenHats) { seenHats = hats; tick(1, 6); sparseHat(); }
+  pulse *= exp(-dt / 0.15);
   snarePulse *= exp(-dt / 0.1);
   float beatStep = dt * bpm / 60;
   beats += beatStep;
@@ -197,7 +212,22 @@ void drawLook(int l, float from, float to, float dx, float dy) {
     translate(cx, cy);
     applyMatrix(dx, 0, 0, 0, dy, 0);
     noStroke();
-    if (l == 7) drawWaves(); else if (l == 8) drawShards(); else if (l == 9) drawLightning(); else if (l == 10) drawTrip(dx, dy); else if (l == 11) drawCubes(); else if (l == 12) drawRelief(); else if (l == 13) drawGlide(); else drawScanner();
+    ldx = dx; ldy = dy;
+    switch (LOOKS[l]) {  // by name, so taking one out doesn't move the rest
+      case "Waves": drawWaves(); break;
+      case "Shards": drawShards(); break;
+      case "Lightning": drawLightning(); break;
+      case "Cubes": drawCubes(); break;
+      case "Relief": drawRelief(); break;
+      case "Scanner": drawScanner(); break;
+      case "Pop": drawPop(); break;
+      case "Snake": drawSnake(); break;
+      case "Glitch": drawGlitch(); break;
+      case "Stars": drawStars(); break;
+      case "Sonar": drawSonar(); break;
+      case "Tunnel": drawTunnel(); break;
+      default: drawRadar();
+    }
     popMatrix();
     return;
   }
@@ -449,54 +479,6 @@ float step(float x, float a, float b) {
   return t * t * (3 - 2 * t);
 }
 
-// Trip without OpenGL: the same bands (as trip.glsl) worked out on the processor, in blocks.
-void tripBlocks() {
-  int[] roles = {0, 1, 2, 5, 3, 6};
-  float c = T / (low ? 7 : 10), t = beats;
-  for (int arm = 0; arm < 2; arm++) {
-    float xs = arm == 0 ? hLen : T, y0 = arm == 0 ? 0 : T, ys = arm == 0 ? T : vLen;
-    for (float y = y0; y < ys; y += c)
-      for (float x = 0; x < xs; x += c) {
-        float qx = x + c / 2, qy = y + c / 2, u = max(qx, qy) / T, v = min(qx, qy) / T;
-        u *= 1 - 0.18 * pulse;
-        float a = sin(u * 0.9 - t * 1.3 + sin(v * 6.283 + t * 0.7) * 1.5);
-        float b = sin(dist(u, (v - 0.5) * 2, 3 + 2.5 * sin(t * 0.37), 0) * 2.2 - t * 2);
-        float cc = sin(u * 0.5 + v * 2 + sin(u * 0.3 - t) * 2);
-        int k = Math.floorMod(floor((a + b + cc) * 2.2 + shift + u * 0.15 - t * 0.5), 10);
-        fill(col(roles[k < 6 ? k : 10 - k]));
-        lpoly(rect4(x, y, x + c + 0.5, y + c + 0.5));
-      }
-  }
-}
-
-// Glide: black, a soft light gliding round just inside the L's edge once every 32 beats with a
-// fainter one half a lap behind; the kick only glints the line it follows.
-void drawGlide() {
-  int bg = #000000;
-  float m = T * 0.18;
-  float[][] path = {{m, m}, {hLen - m, m}, {hLen - m, T - m}, {T - m, T - m}, {T - m, vLen - m}, {m, vLen - m}, {m, m}};
-  float[][] line = new float[path.length][];
-  for (int i = 0; i < path.length; i++) line[i] = path[i];
-  if (pulse > 0.05) stroke3(line, 1.5, lerpColor(bg, col(2), 0.4 * pulse));
-  float around = 0;
-  for (int i = 0; i + 1 < path.length; i++) around += dist(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1]);
-  for (int g = 0; g < 2; g++) {
-    float head = ((beats / 32 + g * 0.5) % 1) * around, tail = T * 3;
-    int lit = g == 0 ? col(6) : col(5);
-    for (int k = 23; k >= 0; k--) {  // the tail first, the head on top
-      float[] a = along(path, head - tail * (k + 1) / 24, around), b = along(path, head - tail * k / 24, around);
-      float e = (1 - k / 24.0) * (g == 0 ? 1 : 0.45);
-      stroke3(new float[][] {a, b}, 1.5 + 2.5 * e, lerpColor(bg, lit, e));
-    }
-    float[] h = along(path, head, around);  // a faint halo round the head
-    for (int r = 3; r >= 1; r--) {
-      fill(lerpColor(bg, lit, (g == 0 ? 0.22 : 0.1) * (4 - r) / 3 * (1 + 0.5 * pulse)));
-      float z = r * 5;
-      lpoly(new float[][] {{h[0], h[1] - z}, {h[0] + z, h[1]}, {h[0], h[1] + z}, {h[0] - z, h[1]}});
-    }
-  }
-}
-
 // The point d along a closed path round its length.
 float[] along(float[][] path, float d, float around) {
   d = ((d % around) + around) % around;
@@ -540,45 +522,155 @@ void drawScanner() {
   }
 }
 
-// Trip: posterised liquid bands (data/trip.glsl) flowing along the L, folded on the corner's
-// diagonal; each kick jolts the colours round a step and punches in.
-PShader trip;
-float shift = 0, shiftTo = 0;
+// ---- Sparse looks: mostly black, things appearing on the hits.
 
-void drawTrip(float dx, float dy) {
-  shift += (shiftTo - shift) * 0.25;
-  if (!gl) { tripBlocks(); return; }
-  if (trip == null) trip = loadShader("trip.glsl");
-  int[] roles = {0, 1, 2, 5, 3, 6};
-  float[] pv = new float[18];
-  for (int i = 0; i < 6; i++) { int c = col(roles[i]); pv[i * 3] = red(c) / 255; pv[i * 3 + 1] = green(c) / 255; pv[i * 3 + 2] = blue(c) / 255; }
-  trip.set("pal", pv, 3);
-  trip.set("resolution", (float) width, (float) height);
-  trip.set("density", (float) pixelDensity);
-  trip.set("T", T);
-  trip.set("beats", beats);
-  trip.set("pulse", pulse);
-  trip.set("shift", shift);
-  // Screen back to L space, for each arm (flat: the L's placement undone, for both).
-  float[] flat = {dx, 0, -dx * cx / 1000, 0, dy, -dy * cy / 1000, 0, 0, 1};
-  for (int k = 0; k < 2; k++) {
-    float[] u = armInv != null ? armInv[k] : flat;
-    trip.set("a" + k + "x", u[0], u[1], u[2]);
-    trip.set("a" + k + "y", u[3], u[4], u[5]);
-    trip.set("a" + k + "w", u[6], u[7], u[8]);
+float ldx = 1, ldy = -1;  // the L's turn on screen, to stand shapes up in L space
+ArrayList<float[]> pops = new ArrayList<float[]>();     // x, y, key, when, role
+ArrayList<Float> rings = new ArrayList<Float>();        // the sonar's: the beat each went out on
+ArrayList<float[]> slices = new ArrayList<float[]>();   // x0, y0, x1, y1, when, role
+
+// A random spot on the L (in L space), on the tiles' grid.
+float[] spot() {
+  float s = T / across;
+  boolean tall = random(1) < vLen / (vLen + hLen);
+  int along = (int) random((tall ? vLen : hLen) / s), lane = (int) random(across);
+  float a = (along + 0.5) * s, u = (lane + 0.5) * s;
+  return tall ? new float[] {u, a} : new float[] {a, u};
+}
+
+void sparseKick(float k) {
+  for (int i = 0; i < 3; i++) { float[] p = spot(); pops.add(new float[] {p[0], p[1], (int) random(4), nowS, i == 0 ? 6 : 3}); }
+  rings.add(beats);
+  float[] c = spot();
+  boolean tall = c[0] < T && c[1] > T;
+  float len = T * random(0.6, 1.6);
+  slices.add(tall ? new float[] {0, c[1] - len / 2, T, c[1] + len / 2, nowS, 6} : new float[] {c[0] - len / 2, 0, c[0] + len / 2, T, nowS, 6});
+}
+void sparseSnare() {
+  float[] p = spot();
+  pops.add(new float[] {p[0], p[1], (int) random(4), nowS, 5});
+}
+void sparseHat() {
+  float[] c = spot();
+  float h = T * random(0.05, 0.15), w = T * random(0.2, 0.7);
+  boolean tall = c[0] < T && c[1] > T;
+  slices.add(tall ? new float[] {c[0] - w / 2, c[1], c[0] + w / 2, c[1] + h, nowS, 3} : new float[] {c[0], c[1] - w / 2, c[0] + h, c[1] + w / 2, nowS, 3});
+}
+
+// A TILES key at (x, y) in L space, size z, standing up on screen.
+void keyAt(int k, float x, float y, float z) {
+  float[][] pts = shapes[k], q = new float[pts.length][];
+  for (int i = 0; i < pts.length; i++) q[i] = new float[] {x + (pts[i][0] - 31.4) / 64 * z * ldx, y + (pts[i][1] - 31.4) / 64 * z * ldy};
+  lpoly(q);
+}
+
+// Pop: TILES keys popping up on the kicks (three) and snares (one), swelling in and fading.
+void drawPop() {
+  pops.removeIf(p -> nowS - p[3] > 0.7);
+  for (float[] p : pops) {
+    float age = nowS - p[3], grow = min(1, age / 0.07), fade = 1 - age / 0.7;
+    fill(lerpColor(#000000, col((int) p[4]), fade));
+    keyAt((int) p[2], p[0], p[1], T / across * (0.5 + 0.5 * grow + 0.25 * (1 - fade)));
   }
-  float[] ps = new float[12], lm = new float[12];
-  if (lensMiss != null) for (int i = 0; i < 6; i++) { ps[2 * i] = pins[i][0]; ps[2 * i + 1] = pins[i][1]; lm[2 * i] = lensMiss[i][0]; lm[2 * i + 1] = lensMiss[i][1]; }
-  trip.set("lensK", k1, k2);
-  trip.set("lensC", lensX * width, lensY * height);
-  trip.set("lensR", dist(0, 0, width, height) / 2);
-  trip.set("lensOn", lensMiss != null ? 2.0 : (k1 != 0 || k2 != 0) ? 1.0 : 0.0);
-  trip.set("pinsS", ps, 2);
-  trip.set("lensMiss", lm, 2);
-  shader(trip);
-  fill(255);
-  lpoly(rect4(0, 0, reach(), reach()));
-  resetShader();
+}
+
+// Snake: a chain of tiles down the middle of the L and round the corner, a step each sixteenth;
+// its head flashes white on the kick.
+void drawSnake() {
+  float h = T / 2, s = T / across;
+  float[][] path = {{h, vLen}, {h, h}, {hLen, h}};
+  float around = (vLen - h) + (hLen - h);
+  int step = floor(beats * 4);
+  for (int k = 7; k >= 0; k--) {
+    float[] p = along(path, ((step - k) * s * 0.9) % around, around);
+    float e = 1 - k / 8.0, z = s * (k == 0 ? 0.8 : 0.62);
+    fill(k == 0 ? lerpColor(col(3), #FFFFFF, pulse) : lerpColor(#000000, col(k % 2 == 0 ? 3 : 5), e));
+    lpoly(rect4(p[0] - z / 2, p[1] - z / 2, p[0] + z / 2, p[1] + z / 2));
+  }
+}
+
+// Glitch: thin slices flickering on the hats, a big one cutting through on each kick.
+void drawGlitch() {
+  slices.removeIf(c -> nowS - c[4] > 0.12);
+  for (float[] c : slices) {
+    fill(random(1) < 0.15 ? #FFFFFF : col((int) c[5]));
+    lpoly(rect4(c[0], c[1], c[2], c[3]));
+  }
+}
+
+// ---- Bigger than the L: each of these is a scene round a point off it, seen through the L.
+
+// The point things come from: out in the empty corner beside the L, a little past its middle.
+float[] vanish() { return new float[] {T + (hLen - T) * 0.4, T + (vLen - T) * 0.4}; }
+
+// A ring (centre, radius, width) as short bars, in L space.
+void ringL(float x, float y, float r, float w) {
+  int n = max(24, min(96, round(r / 12)));
+  for (int i = 0; i < n; i++) {
+    float a0 = i * TWO_PI / n, a1 = (i + 1) * TWO_PI / n;
+    lpoly(new float[][] {{x + cos(a0) * (r - w / 2), y + sin(a0) * (r - w / 2)}, {x + cos(a1) * (r - w / 2), y + sin(a1) * (r - w / 2)},
+                         {x + cos(a1) * (r + w / 2), y + sin(a1) * (r + w / 2)}, {x + cos(a0) * (r + w / 2), y + sin(a0) * (r + w / 2)}});
+  }
+}
+
+// Stars: flying at you out of the vanishing point beside the L, streaking; faster on the kick.
+float[][] stars;
+void drawStars() {
+  float[] v = vanish();
+  float R = dist(0, 0, hLen, vLen), dt = 1 / max(30, frameRate), speed = (0.35 + 3 * pulse * kickAmt) * bpm / 120;
+  if (stars == null) { stars = new float[240][]; for (int i = 0; i < stars.length; i++) stars[i] = new float[] {random(TWO_PI), random(0.05, 1), random(0.05, 1)}; }
+  for (float[] st : stars) {
+    st[2] -= dt * speed * st[2] * 1.6 + dt * 0.02;
+    float was = st[2] * (1.35 + 0.5 * pulse);  // the streak: where it was a moment ago, longer on the kick
+    float[] a = {v[0] + cos(st[0]) * st[1] * R * 0.12 / was, v[1] + sin(st[0]) * st[1] * R * 0.12 / was};
+    float[] b = {v[0] + cos(st[0]) * st[1] * R * 0.12 / st[2], v[1] + sin(st[0]) * st[1] * R * 0.12 / st[2]};
+    if (st[2] < 0.03 || dist(b[0], b[1], v[0], v[1]) > R * 1.2) { st[0] = random(TWO_PI); st[1] = random(0.05, 1); st[2] = 1; continue; }
+    float near = constrain(1.2 - st[2], 0, 1);
+    stroke3(new float[][] {a, b}, 2 + 4 * near, lerpColor(#000000, near > 0.6 ? col(6) : col(5), 0.35 + 0.65 * near));
+  }
+}
+
+// Sonar: a ring out of the point beside the L on every kick, crossing the arms as arcs.
+void drawSonar() {
+  float[] v = vanish();
+  float R = dist(0, 0, hLen, vLen);
+  rings.removeIf(b -> beats - b > 3);
+  for (float b : rings) {
+    float t = (beats - b) / 3;
+    fill(lerpColor(#000000, col(t < 0.15 ? 6 : 3), 1 - t));
+    ringL(v[0], v[1], t * R, 4 + 8 * (1 - t));
+  }
+}
+
+// Tunnel: square frames rushing out of a deep point beside the L, lines running back to it, a
+// flash down it on the kick.
+void drawTunnel() {
+  float[] v = vanish();
+  float R = dist(0, 0, hLen, vLen), small = T * 0.05;
+  for (int k = 0; k < 4; k++) {  // the corridor's four corners running back
+    float a = QUARTER_PI + k * HALF_PI;
+    stroke3(new float[][] {v, {v[0] + cos(a) * R * 1.5, v[1] + sin(a) * R * 1.5}}, 1.5, lerpColor(#000000, col(2), 0.8));
+  }
+  for (int k = 0; k < 9; k++) {
+    float f = (beats / 8 + k / 9.0) % 1, h = small * pow(R * 1.2 / small, f), w = 1 + 6 * f;  // a frame through every eight beats
+    fill(lerpColor(#000000, col(f > 0.6 ? 6 : 3), min(1, f * 1.6) * (0.55 + 0.45 * pulse)));
+    lpoly(rect4(v[0] - h, v[1] - h, v[0] + h, v[1] - h + w));
+    lpoly(rect4(v[0] - h, v[1] + h - w, v[0] + h, v[1] + h));
+    lpoly(rect4(v[0] - h, v[1] - h, v[0] - h + w, v[1] + h));
+    lpoly(rect4(v[0] + h - w, v[1] - h, v[0] + h, v[1] + h));
+  }
+}
+
+// Radar: a line right through a pivot beside the L, sweeping round once every two bars with an
+// afterglow behind it (one half or the other always crosses the L), white on the kick.
+void drawRadar() {
+  float[] v = vanish();
+  float R = dist(0, 0, hLen, vLen) * 1.3, a = beats * TWO_PI / 8;
+  for (int i = 14; i >= 0; i--) {
+    float b = a - i * 0.035, e = 1 - i / 15.0;
+    float[][] line = {{v[0] - cos(b) * R, v[1] - sin(b) * R}, {v[0] + cos(b) * R, v[1] + sin(b) * R}};
+    stroke3(line, i == 0 ? 3 + 3 * pulse : 2, i == 0 ? lerpColor(col(6), #FFFFFF, pulse) : lerpColor(#000000, col(3), e * e * 0.8));
+  }
 }
 
 void setLook(int l) {
@@ -619,13 +711,13 @@ void tile(int l, int id, int u, float d, float a, float s) {
       int[] t = SEQ[Math.floorMod(10 * u - id, 12)];
       square(d, a, s, t[1]);
       fill(col(t[2]));
-      model(shapes[t[0]], 31.4, 31.4, s * 0.66 * (1 + 0.32 * pulse) / 64, ox, oy, true);
+      model(shapes[t[0]], 31.4, 31.4, s * 0.66 * (1 + 0.5 * pulse * kickAmt) / 64, ox, oy, true);
       break;
     }
     case 1: {  // Sentia Es on dark, their colour changing tile to tile
       int bg = 0, fg = new int[] {3, 5, 6}[Math.floorMod(id + 2 * u, 3)];
       square(d, a, s, bg);
-      float k = s * 0.8 * (1 + 0.2 * pulse) / 1175;
+      float k = s * 0.8 * (1 + 0.4 * pulse * kickAmt) / 1175;
       fill(col(fg));
       model(new float[][] {{E_BLOCK[0], E_BLOCK[1]}, {E_BLOCK[2], E_BLOCK[1]}, {E_BLOCK[2], E_BLOCK[3]}, {E_BLOCK[0], E_BLOCK[3]}}, 676, 718, k, ox, oy, true);
       fill(col(bg));
@@ -643,7 +735,7 @@ void tile(int l, int id, int u, float d, float a, float s) {
       if (n == 4) break;
       boolean three = n == 3;
       fill(col(three ? (snarePulse > 0.3 ? 6 : 5) : 3));
-      model(three ? THREE : ONE, three ? 3 : 1.5, 5, s * 0.62 * (1 + 0.25 * pulse) / 10, ox, oy, true);
+      model(three ? THREE : ONE, three ? 3 : 1.5, 5, s * 0.62 * (1 + 0.45 * pulse * kickAmt) / 10, ox, oy, true);
       break;
     }
     case 3: {  // chevrons into the corner, a light running down them each beat
@@ -673,18 +765,17 @@ void tile(int l, int id, int u, float d, float a, float s) {
       poly(cut(new float[][] {{ox - hw, oy - h}, {ox + hw, oy - h}, {ox + hw, oy + h}, {ox - hw, oy + h}}));
       break;
     }
-    default: {  // square rings rippling out of each tile, a wave along the belt
-      square(d, a, s, 0);
-      float th = s * (0.05 + 0.05 * pulse);
-      for (int k = 0; k < 3; k++) {
-        float w = beats * 0.5 + k / 3.0 - id / 10.0, f = w - floor(w), r = f * s * 0.5;
-        if (r < th) continue;
-        fill(lerpColor(col(k == 0 ? 4 : 3), col(2), f * 0.7));
-        ring(ox, oy, r, th);
-      }
-      fill(col(5));
-      float c = s * 0.06 * (1 + pulse);
-      poly(cut(new float[][] {{ox - c, oy - c}, {ox + c, oy - c}, {ox + c, oy + c}, {ox - c, oy + c}}));
+    default: {  // a ring here and there (one tile in five), each fading in, breathing, fading out on its own time
+      int hash = (id * 73856093) ^ (u * 19349663);  // scattered, not in rows
+      if (Math.floorMod(hash, 5) != 0) break;
+      float t = ((beats + Math.floorMod(hash >> 3, 8) * 0.5) / 4) % 1;
+      float env = step(t, 0, 0.25) * (1 - step(t, 0.6, 1));
+      if (env <= 0.01) break;
+      float breath = (1 + 0.08 * sin(t * TWO_PI * 2)) * (1 + 0.3 * pulse * kickAmt), th = s * (0.035 + 0.04 * pulse);
+      fill(lerpColor(#000000, col(6), env));
+      ring(ox, oy, s * 0.38 * breath, th);
+      fill(lerpColor(#000000, col(Math.floorMod(id + u, 2) == 0 ? 3 : 5), env));
+      ring(ox, oy, s * 0.22 * breath, th);
     }
   }
 }
@@ -1014,7 +1105,12 @@ int target(int role) {
     default: return lerpColor(c, #000000, 0.5);
   }
 }
-int col(int role) { return color(pal[role][0], pal[role][1], pal[role][2]); }
+// A role's colour; the bright ones flash up toward white on each kick, the dark ones stay dark.
+int col(int role) {
+  int c = color(pal[role][0], pal[role][1], pal[role][2]);
+  float lift = role >= 2 ? constrain(pulse * 0.45 * kickAmt, 0, 0.75) : 0;
+  return lift > 0.01 ? lerpColor(c, #FFFFFF, lift) : c;
+}
 float[] rgb(int c) { return new float[] {red(c), green(c), blue(c)}; }
 
 // ---- Keys and the L's shape
@@ -1137,19 +1233,21 @@ void save() {
     for (float[] p : pins) { a.append(p[0]); a.append(p[1]); }
     j.setJSONArray("pins", a);
   }
+  j.setFloat("kickAmt", kickAmt);
   j.setFloat("k1", k1); j.setFloat("k2", k2); j.setFloat("lensX", lensX); j.setFloat("lensY", lensY);
-  saveJSONObject(j, sketchPath("data/settings.json"));
+  saveJSONObject(j, settingsFile());
 }
 
 void load() {
-  if (!new File(sketchPath("data/settings.json")).exists()) return;
-  JSONObject j = loadJSONObject(sketchPath("data/settings.json"));
+  if (!new File(settingsFile()).exists()) return;
+  JSONObject j = loadJSONObject(settingsFile());
   cx = j.getFloat("cx", cx); cy = j.getFloat("cy", cy); vLen = j.getFloat("vLen", vLen); hLen = j.getFloat("hLen", hLen); T = j.getFloat("T", T);
   flipX = j.getBoolean("flipX", flipX); flipY = j.getBoolean("flipY", flipY); reverse = j.getBoolean("reverse", reverse);
   upright = j.getBoolean("upright", upright); across = j.getInt("across", across); scheme = j.getInt("scheme", scheme);
   tilesPerBeat = j.getFloat("tilesPerBeat", tilesPerBeat);
   look = j.getInt("look", look); lastLook = look; auto = j.getBoolean("auto", auto);
   full = j.getBoolean("full", full); screen = j.getInt("screen", screen); low = j.getBoolean("low", low);
+  kickAmt = j.getFloat("kickAmt", 1);
   k1 = j.getFloat("k1", 0); k2 = j.getFloat("k2", 0); lensX = j.getFloat("lensX", 0.5); lensY = j.getFloat("lensY", 0.5);
   JSONArray a = j.hasKey("pins") ? j.getJSONArray("pins") : null;
   if (a != null && (a.size() == 8 || a.size() >= 12)) {
@@ -1182,6 +1280,7 @@ void command(String a, float[] v) {
   else if (a.equals("/tb/flat")) { pins = null; warping = false; }
   else if (a.equals("/tb/lens")) { k1 = v[0]; k2 = v[1]; lensX = v[2]; lensY = v[3]; }
   else if (a.equals("/tb/grid")) grid = i != 0;
+  else if (a.equals("/tb/kick")) kickAmt = constrain(v[0], 0, 2);
   else if (a.equals("/tb/pins")) {
     float[][] p = new float[6][];
     for (int k = 0; k < 6; k++) p[k] = new float[] {v[2 * k] * width, v[2 * k + 1] * height};
@@ -1195,12 +1294,13 @@ void command(String a, float[] v) {
 // What Show Control's screen shows: everything set here, the window's size, the frame rate.
 String state() {
   JSONObject j = new JSONObject();
-  j.setString("name", hostName());
+  j.setString("name", hostName() + (oscPort == 7000 ? "" : " " + (oscPort - 6999)));
   j.setInt("look", look); j.setInt("scheme", scheme); j.setBoolean("auto", auto); j.setInt("across", across);
   j.setFloat("speed", tilesPerBeat); j.setBoolean("reverse", reverse); j.setBoolean("upright", upright);
   j.setBoolean("flipX", flipX); j.setBoolean("flipY", flipY); j.setBoolean("low", low); j.setBoolean("guides", warping);
   j.setInt("w", width); j.setInt("h", height); j.setInt("fps", round(frameRate));
   j.setBoolean("grid", grid);
+  j.setFloat("kick", kickAmt);
   JSONArray ln = new JSONArray();
   for (float f : new float[] {k1, k2, lensX, lensY}) ln.append(f);
   j.setJSONArray("lens", ln);
@@ -1232,7 +1332,7 @@ class Announce extends Thread {
       s.setBroadcast(true);
       InetAddress all = InetAddress.getByName("255.255.255.255");
       while (true) {
-        byte[] hello = ("SCOSC " + OSC_PORT + " " + state()).getBytes("UTF-8");
+        byte[] hello = ("SCOSC " + oscPort + " " + state()).getBytes("UTF-8");
         s.send(new DatagramPacket(hello, hello.length, all, ANNOUNCE_PORT));
         announceNow = false;
         for (int t = 0; t < 20 && !announceNow; t++) Thread.sleep(100);  // every 2 s, or at once after a change
@@ -1249,9 +1349,8 @@ class OscIn extends Thread {
 
   public void run() {
     try {
-      DatagramSocket s = new DatagramSocket(null);
-      s.setReuseAddress(true);
-      s.bind(new InetSocketAddress(OSC_PORT));
+      DatagramSocket s = oscIn;
+      if (s == null) { println("OSC: no free port from 7000"); return; }
       byte[] buf = new byte[1536];
       while (true) {
         DatagramPacket p = new DatagramPacket(buf, buf.length);
@@ -1259,7 +1358,7 @@ class OscIn extends Thread {
         take(buf, p.getLength());
       }
     } catch (Exception e) {
-      println("OSC: can't listen on " + OSC_PORT + " (" + e.getMessage() + ")");
+      println("OSC: can't listen on " + oscPort + " (" + e.getMessage() + ")");
     }
   }
 

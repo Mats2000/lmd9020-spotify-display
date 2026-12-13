@@ -35,9 +35,16 @@ final class OSCOut {
         var w = 1280, h = 720, fps = 0
         var looks: [String] = [], schemes: [String] = [], shape: [Float] = [], pins: [Float]?
         var lens: [Float]?, grid: Bool?  // k1, k2, centre x, y; straight lines shown (newer sketches)
+        var kick: Float?                 // how hard it hits on the kick, 0-2
+        // TILES Belt, the autopilot's to run; any other projection is a thing of its own (its looks
+        // are its own): it takes the music, the colours, Flash and Blackout, and nobody picks its
+        // look but its own lane and page.
+        var belt: Bool { looks.contains("Keys") && looks.contains("1113") }
+        var lookName: String { looks.indices.contains(look) ? looks[look] : "" }
+        var shortName: String { name.components(separatedBy: " (").first ?? name }
     }
     private let lock = NSLock()
-    private var heard: [String: (to: sockaddr_in, at: Date, state: Projector?)] = [:]
+    private var heard: [String: (to: sockaddr_in, at: Date, state: Projector?)] = [:]  // by "address:port"
     private var listen: DispatchSourceRead?
 
     private func current() -> [sockaddr_in] {
@@ -52,6 +59,8 @@ final class OSCOut {
         defer { lock.unlock() }
         return heard.filter { Date().timeIntervalSince($0.value.at) < 10 }.compactMap { k, v in v.state.map { (k, $0) } }.sorted { $0.ip < $1.ip }
     }
+    var belts: [(ip: String, state: Projector)] { projectorStates.filter { $0.state.belt } }
+    var others: [(ip: String, state: Projector)] { projectorStates.filter { !$0.state.belt } }
     var active: Bool { enabled || !current().isEmpty }
 
     // A command for one projector's sketch (/tb/...).
@@ -97,7 +106,7 @@ final class OSCOut {
             let json = rest.dropFirst(portText.count).trimmingCharacters(in: .whitespaces)
             let state = json.isEmpty ? nil : try? JSONDecoder().decode(Projector.self, from: Data(json.utf8))
             from.sin_port = port.bigEndian
-            let ip = String(cString: inet_ntoa(from.sin_addr))
+            let ip = String(cString: inet_ntoa(from.sin_addr)) + ":\(port)"  // a computer can run several
             self.lock.lock()
             self.heard[ip] = (from, Date(), state ?? self.heard[ip]?.state)
             self.lock.unlock()

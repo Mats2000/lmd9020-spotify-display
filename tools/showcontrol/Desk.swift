@@ -20,17 +20,24 @@ extension Show {
         let scene = { (k: String) in DisplayPage.screenScenes.first { $0.0 == k }?.1 ?? k }
         out.append(DeskLane(id: "mac", name: "This Mac", now: screenOpen ? scene(screenScene) : "Closed · \(scene(screenScene))",
                             options: DisplayPage.screenScenes.map { ($0.0, $0.1) }))
+        if let p = osc.belts.first?.state {
+            out.append(DeskLane(id: "projector", name: "Projector", now: projectorLook ?? p.lookName, options: p.looks.map { ($0, $0) }))
+        }
+        for (_, p) in osc.others {  // the eyes and any other projection: a lane each, outside the autopilot
+            out.append(DeskLane(id: "projector:" + p.name, name: p.shortName, now: unpinnedLook(p), options: p.looks.map { ($0, $0) }))
+        }
         if tilesName != nil {
             let name = { (a: TilesLink.Animation) in TilesPage.animations.first { $0.0 == a }?.1 ?? "" }
             out.append(DeskLane(id: "tiles", name: "TILES", now: !tiles.on ? "Off" : name(r?.tiles ?? tiles.animation),
                                 options: TilesPage.animations.map { ("\($0.0.rawValue)", $0.1) }))
         }
-        for f in fixtures where !f.held {
+        for f in fixtures where !f.held && main(of: f) == nil {  // a family is one lane, its main's
             if f.kind == .matter {
                 out.append(DeskLane(id: "f:" + f.id, name: f.name, now: (r?.bulb ?? f.settings.bulbStyle).rawValue.capitalized,
                                     options: BulbStyle.allCases.map { ("bulb:" + $0.rawValue, $0.rawValue.capitalized) }))
             } else {
-                out.append(DeskLane(id: "f:" + f.id, name: f.name, now: r.map { $0.movement.rawValue.capitalized } ?? f.settings.look.name,
+                let family = family(of: f)
+                out.append(DeskLane(id: "f:" + f.id, name: family.isEmpty ? f.name : "\(f.name) + \(family.count)", now: r.map { $0.movement.rawValue.capitalized } ?? f.settings.look.name,
                                     options: looks.map { ("look:" + $0.id.uuidString, $0.name) }))
             }
         }

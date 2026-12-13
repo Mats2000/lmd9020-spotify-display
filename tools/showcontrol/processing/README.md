@@ -6,10 +6,21 @@ colours, motion, the warp onto the surface); the sketch also takes keys (H lists
 
 ## How it finds Show Control
 
-Every 2 s the sketch broadcasts `SCOSC 7000 {state}` to UDP 4217. Show Control sends the show's
+Every 2 s the sketch broadcasts `SCOSC <port> {state}` to UDP 4217. Show Control sends the show's
 OSC (`/sc/...`: kicks, snares, hats, BPM, colours, blackout, flash) to every sketch it hears, and
 its Projector screen sends `/tb/...` commands to the one it's showing. Nothing to set up; the
 laptop only needs to be on the same network.
+
+## More than one projector
+
+Each computer running the sketch shows up by itself. On one computer, run a second copy for the
+second projector: it takes the next free port (7000, 7001, ...), adds its number to its name and
+keeps its own settings, warp included. The autopilot runs them all together; Screens → Projector
+has a chip for each, to warp them one by one.
+
+Any other projection that broadcasts the same message without TILES Belt's looks (the eyes) gets
+its own card and its own lane on the Live page. It receives the show's OSC, and the autopilot
+leaves its look alone.
 
 ## Running it
 
@@ -29,11 +40,12 @@ laptop only needs to be on the same network.
 ## On a slow computer
 
 Low power (Q, or the Projector screen) draws at 30 fps without edge smoothing. Setting the
-projector's output to 1280×720 helps most. Trip is the heaviest look (a shader over every pixel).
+projector's output to 1280×720 helps most.
 
 ## Notes
 
 - Shapes are drawn as polygons straight to the screen: off-screen buffers fail on some Macs.
-- The warp (four pins) is a perspective applied to every shape's corners, and undone per pixel in
-  `trip.glsl`; the L must lie on one flat surface.
-- Settings are kept in `TilesBelt/data/settings.json` (not in git).
+- The warp (six corner pins) is a perspective for each arm, split on the corner's diagonal, applied
+  to every shape's corners; a lens fix bends it back, keeping the corners on their pins.
+- Settings are kept in `TilesBelt/data/settings.json`, a second copy's in `settings-7001.json` and so
+  on (not in git).

@@ -94,17 +94,30 @@ struct DisplayPage: View {
                     ScreenCard(name: "This Mac", on: show.screenOpen,
                                line: show.screenOpen ? (Self.screenScenes.first { $0.0 == show.screenScene }?.1 ?? "") : "Closed",
                                chosen: show.screenTab == .mac) { show.screenTab = .mac }
-                    let projector = show.osc.projectorStates.first?.state
-                    ScreenCard(name: "Projector", on: projector != nil,
-                               line: projector.map { $0.looks.indices.contains($0.look) ? $0.looks[$0.look] : $0.name } ?? "Not heard",
-                               chosen: show.screenTab == .projector) { show.screenTab = .projector }
+                    let belts = show.osc.belts, others = show.osc.others
+                    let own = show.projectorChosen.flatMap { k in others.first { $0.ip == k } }
+                    if !belts.isEmpty || others.isEmpty {
+                        ScreenCard(name: belts.count > 1 ? "Projectors · \(belts.count)" : "Projector", on: !belts.isEmpty,
+                                   line: belts.first?.state.lookName ?? "Not heard",
+                                   chosen: show.screenTab == .projector && own == nil && (!belts.isEmpty || others.isEmpty)) {
+                            show.projectorChosen = nil
+                            show.screenTab = .projector
+                        }
+                    }
+                    ForEach(others, id: \.ip) { o in
+                        ScreenCard(name: o.state.shortName, on: true, line: o.state.lookName,
+                                   chosen: show.screenTab == .projector && (own?.ip ?? (belts.isEmpty ? others.first?.ip : nil)) == o.ip) {
+                            show.projectorChosen = o.ip
+                            show.screenTab = .projector
+                        }
+                    }
                 }
                 .padding(.bottom, 32)
                 switch show.screenTab {
                 case .lmd: lmd
                 case .panel: PanelPage(panel: panel)
                 case .mac: screen
-                case .projector: ProjectorPage(osc: show.osc, autopilotLook: show.projectorLook)
+                case .projector: ProjectorPage(osc: show.osc, only: show.projectorChosen, autopilotLook: show.projectorLook)
                 }
                 Color.clear.frame(height: 40)
             }
@@ -530,6 +543,7 @@ struct LightsPage: View {
                 HStack(alignment: .lastTextBaseline) {
                     PageHeader(title: "Lights")
                     Spacer()
+                    AddGoveeButton(govee: show.rig.govee)
                     AddDMXButton(show: show)
                     SentiaToggle(title: show.lampsOn ? "Lights follow the music" : "Lights off", on: $show.lampsOn)
                 }
@@ -586,15 +600,15 @@ struct LightsPage: View {
                         let leaders = show.fixtures.filter { $0.id != f.id && $0.kind != .matter && $0.settings.mirror == nil }
                         if !leaders.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                SectionLabel(text: "Mirror")
+                                SectionLabel(text: "Family")
                                 HStack(spacing: 8) {
-                                    Chip(title: "Its own look", chosen: f.settings.mirror == nil) { show.update(f.id) { $0.settings.mirror = nil } }
+                                    Chip(title: "On its own", chosen: f.settings.mirror == nil) { show.update(f.id) { $0.settings.mirror = nil } }
                                     ForEach(leaders) { l in
                                         Chip(title: l.name, chosen: f.settings.mirror == l.id) { show.update(f.id) { $0.settings.mirror = l.id } }
                                     }
                                 }
                                 if let m = f.settings.mirror, let l = show.fixtures.first(where: { $0.id == m }) {
-                                    Text("Shows exactly what \(l.name) shows, stretched to its own segments; its look below waits until it's its own again.")
+                                    Text("Does everything \(l.name) does, on its own segments: the look, the kicks, the desk. Set them there; only its brightness is its own.")
                                         .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
@@ -602,15 +616,15 @@ struct LightsPage: View {
                     }
                     VStack(alignment: .leading, spacing: 26) {
                         SentiaSlider(label: "Brightness", low: .constant(0), high: setting(\.brightness), bounds: 0...100, range: false, unit: "%")
-                        if f.kind != .matter || f.settings.bulbStyle != .wash && f.settings.bulbStyle != .drift {
+                        if show.main(of: f) == nil, f.kind != .matter || f.settings.bulbStyle != .wash && f.settings.bulbStyle != .drift {
                             SentiaSlider(label: "Kick", low: .constant(0), high: setting(\.kick), bounds: 0...150, range: false, unit: "%")
                         }
                     }
-                    lookControls(f)
+                    if show.main(of: f) == nil { lookControls(f) }
                 }
             }
             .frame(maxWidth: 520)
-            presets(f).frame(width: 230)
+            if show.main(of: f) == nil { presets(f).frame(width: 230) }
         }
     }
 
@@ -867,7 +881,9 @@ struct LightTab: View {
                         RoundedRectangle(cornerRadius: 2).fill(c.color).frame(height: 10)
                     }
                 }
-                Text(fixture.held ? "Alexa has it" : (fixture.settings.on ? fixture.settings.look.name : "Off"))
+                Text(fixture.held ? "Alexa has it" : !fixture.settings.on ? "Off"
+                     : show.main(of: fixture).map { "With \($0.name)" }
+                     ?? fixture.settings.look.name + (show.family(of: fixture).isEmpty ? "" : " · leads \(show.family(of: fixture).count)"))
                     .font(.soraLight(11)).foregroundColor(Sentia.ink2).lineLimit(1)
             }
             .padding(14)
@@ -1055,7 +1071,8 @@ struct TilesPage: View {
                                  on: Binding(get: { show.tiles.on }, set: { v in set { $0.on = v } }))
                 }
                 Text(show.tilesName.map { "\($0) connected." } ?? "No TILES connected: plug one in by USB.")
-                    .font(.soraLight(12)).foregroundColor(Sentia.ink2).padding(.bottom, 28)
+                    .font(.soraLight(12)).foregroundColor(Sentia.ink2).padding(.bottom, 16)
+                TilesDeskSettings(desk: show.desk).padding(.bottom, 28)
                 HStack(alignment: .top, spacing: 48) {
                     VStack(alignment: .leading, spacing: 30) {
                         VStack(alignment: .leading, spacing: 12) {
@@ -1142,5 +1159,77 @@ struct SoonPage: View {
             Text(text).font(.soraLight(14)).foregroundColor(Sentia.ink2).frame(maxWidth: 420, alignment: .leading)
         }
         .padding(.horizontal, 40)
+    }
+}
+
+// TILES unit 4 as the show's desk: on or off, whether unit 4 is here, and its hot cues.
+struct TilesDeskSettings: View {
+    let desk: TilesDesk
+    @State private var on = false
+    @State private var here = false
+    @State private var cues: [String] = []
+    @State private var lights: [LampLook.Movement] = []
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SentiaToggle(title: "Unit 4 can be the desk", on: Binding(get: { on }, set: { on = $0; desk.enabled = $0 }))
+            Text(!here ? "TILES unit 4 isn't connected." : on
+                 ? "Pick Show desk on unit 4 (mode menu: column 4, row 3). Row 1: projector cues; row 2: light cues; row 3: autopilot off, club, lounge, rave, dubstep, colours; row 4: Flash, Strobe, Blackout, Speed, Freeze, Tap."
+                 : "Off: Show desk on unit 4 waits, breathing violet.")
+                .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).frame(width: 640, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if cues.count == 6 && lights.count == 6 {
+                SectionLabel(text: "Row 1 · projector cues").padding(.top, 6)
+                HStack(spacing: 6) {
+                    ForEach(0..<6, id: \.self) { i in
+                        Picker("", selection: Binding(get: { cues[i] }, set: { cues[i] = $0; desk.cues = cues })) {
+                            ForEach(TilesDesk.projectorLooks, id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden().frame(width: 104)
+                    }
+                }
+                SectionLabel(text: "Row 2 · light cues").padding(.top, 6)
+                HStack(spacing: 6) {
+                    ForEach(0..<6, id: \.self) { i in
+                        Picker("", selection: Binding(get: { lights[i] }, set: { lights[i] = $0; desk.lights = lights })) {
+                            ForEach(LampLook.Movement.allCases, id: \.self) { Text(TilesDesk.patternNames[$0] ?? $0.rawValue.capitalized).tag($0) }
+                        }
+                        .labelsHidden().frame(width: 104)
+                    }
+                }
+            }
+        }
+        .onAppear { (on, here, cues, lights) = (desk.enabled, desk.connected, desk.cues, desk.lights) }
+        .onReceive(tick) { _ in (on, here) = (desk.enabled, desk.connected) }
+    }
+}
+
+// Govee lamps answer a scan on the network by themselves (LAN Control on, in the Govee Home app):
+// look for them now, or ask one address the scan doesn't reach.
+struct AddGoveeButton: View {
+    let govee: GoveeLamps
+    @State private var open = false
+    @State private var ip = ""
+    var body: some View {
+        Chip(title: "Govee lights", chosen: open) { open.toggle() }
+            .popover(isPresented: $open) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Turn on LAN Control for each light in the Govee Home app; Show Control finds them on the Wi-Fi.")
+                        .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).frame(width: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    Chip(title: "Look for lights now", chosen: false) { govee.discover() }
+                    HStack(spacing: 8) {
+                        TextField("Its address (192.168.1.x)", text: $ip, onCommit: { add() })
+                            .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 190, height: 30)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                        Chip(title: "Add", chosen: false) { add() }
+                    }
+                }
+                .padding(16)
+            }
+    }
+    private func add() {
+        let a = ip.trimmingCharacters(in: .whitespaces)
+        guard a.split(separator: ".").count == 4 else { return }
+        govee.discover(at: a)
+        ip = ""
     }
 }

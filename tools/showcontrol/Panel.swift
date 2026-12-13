@@ -1030,10 +1030,11 @@ final class PanelShow: ObservableObject {
 
     // How fast a loop plays, 0-1: the Speed slider, scaled by the tempo against 120 BPM.
     var pace: Double {
-        let base = Double(speed) / 100
-        guard followTempo, period > 0.25, !idle else { return base }
+        let base = Double(speed) / 100 * speedFactor
+        guard followTempo, period > 0.25, !idle else { return min(1, base) }
         return max(0.05, min(1, base * 60 / period / 120))
     }
+    var speedFactor = 1.0  // TILES' desk: half, normal or double time
 
     private func liveLoop() {
         let want = panel.connected || previewing

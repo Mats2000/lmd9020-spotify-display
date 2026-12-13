@@ -98,7 +98,9 @@ final class Show: ObservableObject {
 
     // Each output pinned over the autopilot (or over your own settings while it's off): "lmd" a
     // visualizer, "panel" a panel show, "mac" a screen scene, "tiles" a TILES animation (its
-    // number), "f:<light>" a preset look ("look:<id>") or a bulb's style ("bulb:<style>"). Not
+    // number), "projector" a TILES Belt look (its name), "projector:<name>" another projection's own
+    // look, "f:<light>" a preset look ("look:<id>")
+    // or a bulb's style ("bulb:<style>"). Not
     // kept: a restart comes up unpinned.
     @Published var pins: [String: String] = [:] {
         didSet {
@@ -108,6 +110,7 @@ final class Show: ObservableObject {
             applyTiles()
             panel.pinned = pins["panel"].flatMap(PanelShow.Content.init)
             screenSettings()
+            projectorSync()
         }
     }
     // Scenes fire now, or on the next beat, bar or four bars: counted in kicks (the app doesn't
@@ -186,6 +189,7 @@ final class Show: ObservableObject {
     @Published var midHits = 0  // each snare (its lamp)
     @Published var highHits = 0  // each hat
     let osc = OSCOut()  // the show's feed to Notch (or anything that takes OSC)
+    lazy var desk = TilesDesk(show: self)  // TILES unit 4 as a desk (TilesDesk.swift)
     // Each style's four macros (Autopilot.macroNames), 0-100.
     @Published var macros: [String: [Int]] {
         didSet {
@@ -251,7 +255,7 @@ final class Show: ObservableObject {
     @Published var launchkeyDesk = UserDefaults.standard.object(forKey: "launchkeyDesk") as? Bool ?? true {
         didSet { UserDefaults.standard.set(launchkeyDesk, forKey: "launchkeyDesk"); deskSync() }
     }
-    private static let deskStyles: [Autopilot.Style?] = [nil, .club, .lounge, .rave, .dubstep]
+    static let deskStyles: [Autopilot.Style?] = [nil, .club, .lounge, .rave, .dubstep]
 
     // A Launchkey pad: the bottom row is the desk (Flash held, Blackout, Freeze, Impacts, Next look,
     // the autopilot's style, the screen visualizer, Lights); the top row, or every pad with the desk
@@ -341,6 +345,7 @@ final class Show: ObservableObject {
     // The LED panel on Bluetooth (Panel.swift), and which screen the Screens page has open.
     let panel = PanelShow()
     enum ScreenTab: String, CaseIterable { case lmd, panel, mac, projector }
+    @Published var projectorChosen: String?  // which one's page is open ("address:port"; nil: the L's)
     @Published var screenTab = ScreenTab(rawValue: UserDefaults.standard.string(forKey: "screenTab") ?? "") ?? .lmd {
         didSet { UserDefaults.standard.set(screenTab.rawValue, forKey: "screenTab"); previewTimer() }
     }
@@ -527,13 +532,14 @@ final class Show: ObservableObject {
         rig.onTiming = { [weak self] t in
             guard let self else { return }
             if self.timing != t { self.timing = t }
-            self.panel.tempo(t.period)
+            self.panel.tempo(self.rig.tapped?.1 ?? t.period)
             if self.autopilot != nil {
                 self.pilot.step(t)
                 if self.autoTier != self.pilot.tier { self.autoTier = self.pilot.tier }
             }
         }
         rig.onKickHeard = { [weak self] in self?.kicks &+= 1 }
+        _ = desk  // listening for unit 4 from the start
         pilot.onChange = { [weak self] r in
             guard let self, self.autopilot != nil else { return }
             self.autoRecipe = r
@@ -610,38 +616,66 @@ final class Show: ObservableObject {
     // The autopilot's look on the projector (TILES Belt), in step with the panel's: 1113 with 1113,
     // the checkerboard with the keys, lightning with lightning... Nil while the autopilot's off.
     var projectorLook: String? {
-        guard autopilot != nil, let shows = panel.autopilot else { return nil }
+        if let pinned = pins["projector"] { return pinned }  // the desk's pin, over everything
+        guard autopilot != nil, let shows = panel.pinned ?? panel.autopilot else { return nil }
+        // Mostly the sparse looks: on the ceiling they read better than full belts.
         switch shows {
         case .number: return "1113"
         case .checker: return "Keys"
         case .lightning: return "Lightning"
-        case .plasma, .fire, .warp: return "Trip"
-        case .tunnel: return "Cubes"
-        case .helix: return "Relief"
-        case .ripple: return "Rings"
-        case .elevator: return "Chevrons"
+        case .warp: return "Stars"
+        case .ripple: return "Sonar"
+        case .tunnel: return "Tunnel"
+        case .sweep: return "Radar"
+        case .elevator: return "Snake"
+        case .rise: return "Pop"
+        case .neon: return "Glitch"
         case .bars: return "Scanner"
-        case .sweep: return "Flip"
-        case .rise: return "Pads"
-        case .neon: return "Waves"
-        case .drip: return "Glide"
-        case .colours: return "Shards"
+        case .drip: return "Rings"
+        case .plasma, .fire: return "Waves"
+        case .colours: return "Pop"
+        case .helix: return "Cubes"
         default: return "E"
         }
     }
 
     // While the autopilot runs it has every projector: its look, Show Control's colours, its own
     // changing off, the scene's pace and way round; put back whenever it drifts.
-    private func projectorSync() {
-        guard let want = projectorLook, let r = liveRecipe else { return }
-        let speed: Float = [0.25, 0.25, 0.5, 0.5, 1, 1][max(0, min(5, r.speed))]
-        let out = r.direction == .outward
-        for (ip, s) in osc.projectorStates {
+    // The other projections (the eyes): only their own lane's pin moves them, and letting it go puts
+    // back the look they had.
+    private var lookBefore: [String: Int] = [:]
+    private func ownProjections() {
+        for (ip, s) in osc.others {
+            if let pin = pins["projector:" + s.name], let i = s.looks.firstIndex(of: pin) {
+                guard i != s.look else { continue }
+                if lookBefore[s.name] == nil { lookBefore[s.name] = s.look }
+                osc.control(ip, "/tb/look", [.int(Int32(i))])
+            } else if let was = lookBefore.removeValue(forKey: s.name), was != s.look {
+                osc.control(ip, "/tb/look", [.int(Int32(was))])
+            }
+        }
+    }
+    func unpinnedLook(_ s: OSCOut.Projector) -> String {
+        lookBefore[s.name].flatMap { s.looks.indices.contains($0) ? s.looks[$0] : nil } ?? s.lookName
+    }
+
+    // A pinned look with the autopilot off: just the look, the rest as set on its screen.
+    func projectorSync() {
+        ownProjections()
+        guard let want = projectorLook else { return }
+        for (ip, s) in osc.belts {
             if let i = s.looks.firstIndex(of: want), i != s.look { osc.control(ip, "/tb/look", [.int(Int32(i))]) }
             if s.auto { osc.control(ip, "/tb/auto", [.int(0)]) }
+        }
+        guard autopilot != nil, let r = liveRecipe else { return }
+        let speed: Float = [0.25, 0.25, 0.5, 0.5, 1, 1][max(0, min(5, r.speed))] * Float(rig.speed)
+        let out = r.direction == .outward
+        for (ip, s) in osc.belts {
             if s.scheme != 0 { osc.control(ip, "/tb/scheme", [.int(0)]) }
             if abs(s.speed - speed) > 0.01 { osc.control(ip, "/tb/speed", [.float(speed)]) }
             if s.reverse != out { osc.control(ip, "/tb/reverse", [.int(out ? 1 : 0)]) }
+            let kick = Float(r.kick) / 100 * Float(desk.kick)  // the scene's own kick, by the desk's
+            if let k = s.kick, abs(k - kick) > 0.01 { osc.control(ip, "/tb/kick", [.float(kick)]) }
         }
     }
 
@@ -758,10 +792,11 @@ final class Show: ObservableObject {
         Sync.own("this Mac's screen", screenOpen ? screenOwn : nil)
         Sync.own("the LED panel", panel.connected && panel.kickDepth > 0 ? (panel.panel.viaBridge ? 0.04 : Self.panelOwn) : nil)
         Sync.own("Notch", osc.active ? Double(osc.delayMs) / 1000 : nil)
-        Sync.beat = timing.period > 0.25 ? timing.period : 0
+        let beat = rig.tapped?.1 ?? timing.period
+        Sync.beat = beat > 0.25 ? beat : 0
         Sync.settle()
         projectorSync()
-        osc.state(bpm: timing.period > 0.25 ? 60 / timing.period : 0, playing: timing.playing, flash: flash, blackout: blackout,
+        osc.state(bpm: beat > 0.25 ? 60 / beat : 0, playing: timing.playing, flash: flash, blackout: blackout,
                   look: liveRecipe?.name ?? styleName, colours: screenColours)
         if launchkeyName != rig.launchkey.name { launchkeyName = rig.launchkey.name }
         deskSync()  // what the window or the phone changed, on the desk pads within a second
@@ -899,8 +934,12 @@ final class Show: ObservableObject {
 
     // The lights found so far, each with its saved settings.
     private func refreshFixtures() {
+        // Several of one model told apart by their address's last number.
+        let models = rig.govee.lamps.values.map(\.model)
         var found: [Fixture] = rig.govee.lamps.map { ip, lamp in
-            Fixture(id: "govee:\(ip)", name: "Govee \(lamp.model)", kind: .govee, segments: lamp.segments)
+            let twin = models.filter { $0 == lamp.model }.count > 1
+            return Fixture(id: "govee:\(ip)", name: "Govee \(lamp.model)" + (twin ? " · " + (ip.split(separator: ".").last.map(String.init) ?? ip) : ""),
+                           kind: .govee, segments: lamp.segments)
         }
         found += rig.matter.names.map { Fixture(id: "matter:\($0)", name: $0, kind: .matter, segments: 1) }
         found += dmxLights.map { Fixture(id: "dmx:" + $0.id, name: $0.name, kind: .dmx, segments: 1) }
@@ -913,6 +952,10 @@ final class Show: ObservableObject {
                 found[k].settings = venue.fixtures[id] ?? {
                     var s = FixtureSettings()
                     s.look = looks.first ?? LampLook.builtIn[0]
+                    // A new Govee joins the family of the one already here.
+                    if found[k].kind == .govee {
+                        s.mirror = found.first { $0.kind == .govee && $0.id != id && venue.fixtures[$0.id] != nil && venue.fixtures[$0.id]?.mirror == nil }?.id
+                    }
                     return s
                 }()
                 found[k].name = venue.names[id] ?? found[k].name
@@ -935,6 +978,10 @@ final class Show: ObservableObject {
         rig.hold(fixtures[k])
         saveVenue()
     }
+
+    // The light this one follows (nil: it's its own, or the main of its family), and a main's family.
+    func main(of f: Fixture) -> Fixture? { f.settings.mirror.flatMap { m in fixtures.first { $0.id == m && m != f.id } } }
+    func family(of f: Fixture) -> [Fixture] { fixtures.filter { $0.settings.mirror == f.id && $0.id != f.id } }
 
     func takeBack(_ id: String) {
         guard let k = fixtures.firstIndex(where: { $0.id == id }), fixtures[k].held else { return }
@@ -1007,7 +1054,8 @@ final class Show: ObservableObject {
             if pin.hasPrefix("bulb:"), let b = BulbStyle(rawValue: String(pin.dropFirst(5))) { f.settings.bulb = b }
             return f
         }
-        p.preview = look
+        p.master = Double(master) / 100
+        p.preview = fixtures.first { $0.id == light?.settings.mirror }?.settings.look ?? look  // a family's is its main's
         p.previewSegments = light.map { $0.kind == .govee ? $0.segments : 1 } ?? 14
         p.lampsOn = lampsOn
         p.blackout = blackout
