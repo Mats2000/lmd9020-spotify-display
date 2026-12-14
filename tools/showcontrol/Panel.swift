@@ -392,8 +392,7 @@ final class LEDPanel: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     func goDark(_ done: @escaping () -> Void = {}) {
         dark = true
         queue.removeAll()
-        // Through the bridge the panel stays on: the bridge plays its resting timeline and switches
-        // the panel off itself after 30 minutes without Show Control.
+        // Through the bridge the panel stays on: the bridge plays its own show.
         if viaBridge { bridge.send("M", [0]); return done() }
         guard bleConnected, let p = peripheral, let ch = char else { return done() }
         log("going dark")
@@ -785,7 +784,10 @@ final class PanelShow: ObservableObject {
         panel.onChange = { [weak self] in self?.refresh() }
         panel.onReply = { [weak self] _ in self?.refresh() }
         panel.onIdle = { [weak self] in self?.pushStream() }
-        panel.bridge.onAck = { [weak self] pictures, stretches in self?.panel.log("the bridge took \(pictures) pictures, \(stretches) stretches") }
+        calendar.onLook = { [weak self] s in
+            self?.panel.log(s)
+            if self?.panel.viaBridge == true { self?.sendEvents() }
+        }
         // The Mac going to sleep switches the panel off; waking puts it back as it was.
         let ws = NSWorkspace.shared.notificationCenter
         ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in self?.panel.goDark() }
@@ -859,13 +861,14 @@ final class PanelShow: ObservableObject {
         if wantIdle != idle {
             idle = wantIdle
             (page, idleLoop, idleSince) = (-1, nil, Date())
-            if idle { weatherFeed.want(); calendar.want() }
+            if idle { weatherFeed.want() }
             redraw()
             return
         }
         if shuffle && !playing && !idle && Date().timeIntervalSince(shuffledAt) > 180 { reshuffle() }
         panel.keepBridge()
-        if panel.viaBridge && Date().timeIntervalSince(timelineSent) > 300 { sendTimeline() }
+        if idle || panel.viaBridge { calendar.want() }
+        if panel.viaBridge && Date().timeIntervalSince(eventsSent) > 300 { sendEvents() }
         guard idle else { return }
         let pages = idlePages(), lengths = pages.map(idleLength), info = lengths.reduce(0, +)
         let at = Date().timeIntervalSince(idleSince).truncatingRemainder(dividingBy: info + 60)
@@ -873,7 +876,8 @@ final class PanelShow: ObservableObject {
             var start = 0.0, i = 0
             while i < pages.count - 1 && at >= start + lengths[i] { start += lengths[i]; i += 1 }
             let minute = Calendar.current.component(.minute, from: Date())
-            let key = "\(pages[i])\(pages[i] == .clock ? "\(minute)" : "")"
+            let quarter = pages[i] == .day ? "\(minute / 15)" : ""
+            let key = "\(pages[i])\(quarter)\([.clock, .soon, .next].contains(pages[i]) ? "\(minute)" : "")"
             if idleLoop != nil || key != pageKey {
                 (idleLoop, idlePage, pageKey) = (nil, pages[i], key)
                 draw()
@@ -889,69 +893,36 @@ final class PanelShow: ObservableObject {
         weatherFeed.want()
     }
     private var idleSince = Date(), lastIdleLoop: Content?, pageKey = ""
-    private var timelineSent = Date.distantPast
+    private var eventsSent = Date.distantPast
 
-    // MARK: The bridge's resting timeline
+    // MARK: For the bridge's own show
 
-    // The next 36 minutes of resting pages, drawn now, for the bridge to play if Show Control goes
-    // quiet (it switches the panel off after 30): each page in turn (the clock's for its minute,
-    // the meal for its hour), then a loop for a minute, as tick() would show them. Sent every
-    // 5 minutes while the bridge is there: pictures (the same ones once), then the stretches.
-    func sendTimeline() {
-        timelineSent = Date()
-        Self.smooth = true
-        let (w, h) = panel.size, start = Date()
-        var pictures: [([UInt8], [UInt8])] = []
-        // A run of frames to consecutive picture numbers; the same run again reuses its numbers.
-        var runs: [Data: Int] = [:]
-        func numbered(_ frames: [[UInt8]], width: Int) -> (Int, Int) {
-            var made = frames
-            if width > w { made = Self.marquee(frames[0], width: width, w: w, h: h) }
-            if flipped { made = made.map { Self.turned($0, w: w, h: h) } }
-            let key = Data(made.joined())
-            if let first = runs[key] { return (first, made.count) }
-            let first = pictures.count
-            runs[key] = first
-            for f in made { pictures.append(LEDPanel.programParts(LEDPanel.drawBlock(f, width: w, height: h, mode: .still, speed: 127))) }
-            return (first, made.count)
+    // Today's events and the next ones, every 5 minutes, for the sign to show with the Mac closed:
+    // a number, how many, the start (seconds since 1970), the minutes it lasts, the title's width,
+    // then its greys (4 bits, column by column) packed. The bridge keeps them in memory only.
+    func sendEvents() {
+        guard calendar.allowed else { return }
+        eventsSent = Date()
+        let h = panel.size.h, over = max(0, min(calendar.events.count - 8, calendar.events.filter { $0.end < Date() }.count))
+        let events = calendar.events.dropFirst(over).prefix(8)
+        if events.isEmpty { return panel.bridge.send("E", [0, 0]) }
+        for (i, e) in events.enumerated() {
+            var title = e.title, body: [UInt8] = []
+            repeat {
+                let (p, width) = words(title, ink: Self.white)
+                let grey = (0..<width).flatMap { x in (0..<h).map { y in p[(y * width + x) * 3] >> 4 } }
+                let pairs = stride(from: 0, to: grey.count, by: 2).map { grey[$0] << 4 | grey[$0 + 1] }
+                body = [UInt8(i), UInt8(events.count)] + LEDPanel.be32(Int(e.start.timeIntervalSince1970)) + LEDPanel.be16(e.minutes) + LEDPanel.be16(width) + LEDPanel.lzss(pairs)
+                title = String(title.dropLast(2))
+            } while body.count > 1380 && !title.isEmpty
+            panel.bridge.send("E", body)
         }
-        var stretches: [(UInt32, UInt32, Int, Int, Int)] = []
-        let pages = idlePages(), lengths = pages.map(idleLength), loopTurn = 60.0
-        let loop = Self.loops.contains(showing) ? showing : .neon
-        let loopFrames = make(loop).0
-        var t = 0.0
-        while t < 36 * 60 {
-            for (page, length) in zip(pages, lengths) where t < 36 * 60 {
-                let frames = idleFrames(page, at: start.addingTimeInterval(t)), width = frames[0].count / 3 / h
-                let (first, count) = numbered(frames, width: width)
-                let every = count <= 1 ? 0 : width > w ? Int((0.07 + 0.05 * (1 - pace)) * 1000) : Int(1000 / (6 + 24 * pace))
-                stretches.append((UInt32(t * 1000), UInt32(length * 1000), first, count, every))
-                t += length
-            }
-            let (first, count) = numbered(loopFrames, width: w)
-            stretches.append((UInt32(t * 1000), UInt32(loopTurn * 1000), first, count, Int(1000 / (6 + 24 * pace))))
-            t += loopTurn
-        }
-        let bridge = panel.bridge
-        let sendable = pictures.filter { $0.0.count + $0.1.count + 2 <= 1400 }.count == pictures.count
-        if !sendable { panel.log("a resting picture is too big to send; the bridge gets the others") }
-        DispatchQueue.global(qos: .utility).async {
-            bridge.send("C", [])
-            for (id, p) in pictures.enumerated() where p.0.count + p.1.count + 2 <= 1400 {
-                bridge.send("F", LEDPanel.be16(id) + p.0 + p.1)
-                usleep(3000)
-            }
-            for at in stride(from: 0, to: stretches.count, by: 100) {
-                var body = LEDPanel.be16(min(100, stretches.count - at))
-                for (s0, len, first, count, every) in stretches[at..<min(at + 100, stretches.count)] {
-                    body += LEDPanel.be32(Int(s0)) + LEDPanel.be32(Int(len)) + LEDPanel.be16(first) + [UInt8(min(255, count))] + LEDPanel.be16(every)
-                }
-                bridge.send("T", body)
-                usleep(3000)
-            }
-            bridge.send("G", [])
-        }
-        panel.log("resting timeline sent: \(pictures.count) pictures (\(pictures.reduce(0) { $0 + $1.1.count } / 1024) KB), \(stretches.count) stretches")
+    }
+
+    // Words to run along the panel: upright letters on a standing panel when that's chosen.
+    private func words(_ s: String, ink: RGB) -> ([UInt8], Int) {
+        let h = panel.size.h
+        return upright && standing ? Self.cells(Array(s).map { (String($0), ink) }, rows: h) : Self.line(s, rows: h, ink: ink)
     }
     @Published private(set) var idlePage = IdlePage.clock
     @Published private(set) var idleLoop: Content?  // the loop taking its turn while nothing plays
@@ -979,7 +950,12 @@ final class PanelShow: ObservableObject {
 
     // MARK: Live: a punch on each kick, loops at the tempo, Flash
 
-    private var top: Double { showing == .off || blackout ? 0 : Double(brightness * master) * 2.55 / 100 }
+    // The slider is the night's brightness; by day it's 9/7 of it, to hold against the sun (70%
+    // by night, 90% by day).
+    private var top: Double {
+        showing == .off || blackout ? 0 : min(100, Double(brightness) * (1 + sun * 2 / 7)) * Double(master) * 2.55 / 100
+    }
+    private var sun = Sun.light(), sunAt = Date()
     private var phase = 0.0, period = 0.0, kickHit = 0.0
     // A kick: full brightness, falling back to the dip over about a quarter second.
     func kick(_ s: Float) { if !idle { kickHit = max(kickHit, Double(min(1, s))) } }
@@ -1047,17 +1023,13 @@ final class PanelShow: ObservableObject {
     // at full, a loop's speed, the bars; sent to the panel when they change (a brightness goes
     // between two frames), and shown in the window the same way.
     private var blackSaid = Date.distantPast
-    // With the music away 3 s it eases down to a low glow over 2 s (back up in under one), like the
-    // projector fading out.
-    private var rest = 1.0
     private func step() {
         if blackout, Date().timeIntervalSince(blackSaid) > 2 { blackSaid = Date(); panel.power(false) }
         let dt = 0.05, r = reading?() ?? Analyzer.Reading(), music = r.playing && !idle
         let inverted = flash && !blackout && !panel.ux  // a UX panel has no invert: Flash is full brightness
         let k = music ? Double(kickDepth) / 100 : 0
-        let away = !playing && Date().timeIntervalSince(quietSince ?? Date()) > 3
-        rest = away ? max(0.15, rest - dt / 2) : min(1, rest + dt / 0.8)
-        var level = top * (1 - k * (1 - kickHit)) * rest
+        if Date().timeIntervalSince(sunAt) > 10 { (sun, sunAt) = (Sun.light(), Date()) }
+        var level = top * (1 - k * (1 - kickHit))
         kickHit *= exp(-dt / 0.11)
         if flash && !blackout { level = 255 }
         let radio = showing == .bars && !idle ? radioFrame(r, music: music, dt: dt) : nil
@@ -1584,32 +1556,37 @@ extension PanelShow {
 
     // MARK: Resting pages
 
-    enum IdlePage: String { case clock, meal, date, sky, highLow, rain, sun, moon, air, last, event, countdown }
+    enum IdlePage: String { case day, clock, soon, next, meal, date, sky, highLow, rain, sun, moon, air, last, event, countdown }
 
-    // The pages there's something for, in turn.
-    func idlePages() -> [IdlePage] {
-        var out: [IdlePage] = [.clock, .meal, .date, .sky, .highLow]
+    // The pages there's something for, in turn: the day between every few. Rain on its way and an
+    // event within the hour come round twice.
+    func idlePages(at now: Date = Date()) -> [IdlePage] {
+        let event = calendar.next(at: now), rain = rainIn(at: now) != nil
+        var out: [IdlePage] = [.day, .clock] + (rain ? [.soon] : []) + (event != nil ? [.next, .event] : []) + [.day, .meal, .date, .sky, .highLow, .day]
+        if rain { out.append(.soon) }
+        if let event, event.start.timeIntervalSince(now) <= 3600 { out.append(.next) }
         if weather != nil { out += [.rain, .sun] }
         out.append(.moon)
         if weather?.aqi != nil { out.append(.air) }
-        if calendar.next != nil { out.append(.event) }
         if let c = countdownDate, c > Date().addingTimeInterval(-86_400) { out.append(.countdown) }
-        return out
+        return out + [.day]
     }
 
     // Seconds a page stays: a line that runs along as long as it takes to pass.
-    func idleLength(_ p: IdlePage) -> Double {
+    func idleLength(_ p: IdlePage) -> Double { idleLength(p, at: Date()) }
+    func idleLength(_ p: IdlePage, at now: Date) -> Double {
+        if p == .day { return 40 }
         if p == .meal { return 15 }
-        guard let line = idleLine(p) else { return 10 }
-        let width = Self.line(line, rows: panel.size.h, ink: Self.white).1
+        guard let line = idleLine(p, at: now) else { return 10 }
+        let width = words(line, ink: Self.white).1
         return max(10, Double(width + panel.size.w) / 2 * (0.07 + 0.05 * (1 - pace)) + 1)
     }
 
     // The pages that run along the panel as a line of words.
-    private func idleLine(_ p: IdlePage) -> String? {
+    private func idleLine(_ p: IdlePage, at now: Date = Date()) -> String? {
         switch p {
         case .last: return "LAST PLAYED · \(lastSong)"
-        case .event: return calendar.next.map { "\(Self.clock($0.start)) · \($0.title)" }
+        case .event: return calendar.next(at: now)?.title
         case .countdown:
             guard let c = countdownDate, !countdownLabel.isEmpty else { return nil }
             let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()), to: Calendar.current.startOfDay(for: c)).day ?? 0
@@ -1618,10 +1595,50 @@ extension PanelShow {
         }
     }
 
-    static func clock(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.dateFormat = "h:mm a"
-        return f.string(from: d).uppercased()
+    // The whole of today along the panel, midnight to midnight, a quarter of an hour a row: the sky
+    // by the sun's height, rain falling through its hours, events as blocks, a line for now and
+    // what's behind it dark. The bridge draws the same in rest.h; rest/test.cpp compares them.
+    func day(at now: Date, events: [NextEvent.Event], wet: [Date]) -> [[UInt8]] {
+        typealias Level = (Double, Double, Double)  // of the panel's 16 shades
+        let mix = { (a: Level, b: Level, t: Double) -> Level in (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t) }
+        let night: Level = (0, 0, 2), purple: Level = (6, 2, 11), pink: Level = (15, 4, 11), blue: Level = (8, 10, 15), white: Level = (15, 15, 15)
+        let cal = Calendar.current, midnight = cal.startOfDay(for: now)
+        let row = { (d: Date) -> Int in
+            let c = cal.dateComponents([.hour, .minute], from: d)
+            return d < midnight ? 0 : cal.isDate(d, inSameDayAs: now) ? (c.hour ?? 0) * 4 + (c.minute ?? 0) / 15 : 96
+        }
+        let drops = [0, 8, 3, 10, 1, 6, 12, 4, 9, 2, 7, 11, 5, 0, 8, 3]  // where each column's drops are
+        let line = row(now), hours = Set(wet.filter { cal.isDate($0, inSameDayAs: now) }.map { cal.component(.hour, from: $0) })
+        let sky = (0..<96).map { r -> Level in
+            let up = Sun.up(cal.date(bySettingHour: r / 4, minute: r % 4 * 15, second: 0, of: now) ?? now)
+            let c = up < -12 ? night : up < -3 ? mix(night, purple, (up + 12) / 9) : up < 3 ? mix(purple, pink, (up + 3) / 6) : up < 14 ? mix(pink, blue, (up - 3) / 11) : blue
+            return mix((0, 0, 0), c, r < line ? 0.2 : 0.75)
+        }
+        let blocks = events.compactMap { e -> (Int, Int)? in
+            let from = row(e.start), to = row(e.end)
+            guard from < 96, e.end > midnight else { return nil }
+            return (from, to - from > 2 ? to - 1 : from + 2)  // a row's gap before the next
+        }
+        return (0..<26).map { f in
+            let glow = 0.35 + 0.25 * sin(Double(f) / 26 * 2 * .pi)
+            return scene { lx, _, x, y in
+                let across = standing ? lx : y
+                var c = sky[x]
+                if x >= line, hours.contains(x / 4), (x + 26 - f + drops[across % 16]) % 13 < 2 { c = (3, 13, 15) }
+                if across > 2, across < 13, blocks.contains(where: { x >= $0.0 && x < $0.1 }) {
+                    c = mix((0, 0, 0), across == 3 || across == 12 ? (15, 0, 15) : white, x < line ? 0.25 : 1)
+                }
+                if x == line { c = white } else if abs(x - line) == 1 { c = mix(c, white, glow) }
+                let shade = { (v: Double) -> Int in let n = Int(v.rounded()); return n == 0 ? 0 : 40 + 14 * n }
+                return RGB(shade(c.0), shade(c.1), shade(c.2))
+            }
+        }
+    }
+
+    // Minutes till rain starts, to the nearest 5, when that's within two hours.
+    func rainIn(at now: Date) -> Int? {
+        guard let s = weather?.rainStart?.timeIntervalSince(now), s > 0, s <= 7200 else { return nil }
+        return max(5, Int((s / 300).rounded()) * 5)
     }
 
     // The idle page's frames: one still, a line to run along, or the meal's dance.
@@ -1631,12 +1648,19 @@ extension PanelShow {
         let two = { (n: Int) in String(format: "%02d", n) }
         let c = cal.dateComponents([.hour, .minute, .month, .day, .weekday], from: now)
         let wx = weather
-        if let line = idleLine(page) { return [Self.line(line.uppercased(), rows: h, ink: Self.cyan).0] }
+        if let line = idleLine(page, at: now) { return [words(line.uppercased(), ink: Self.cyan).0] }
         if page == .meal { return meal(c.hour ?? 12) }
+        if page == .day { return day(at: now, events: calendar.events, wet: wx?.wet ?? []) }
         // Upright words and drawings, top to bottom.
         var rows: [Poster.Row] = []
         switch page {
         case .clock: rows = [.text("ATL", Self.cyan), .text(wx.map { "\($0.temp)°" } ?? "--", Self.magenta), .text(two(c.hour ?? 0), Self.white), .text(two(c.minute ?? 0), Self.white)]
+        case .soon: rows = [.art(18, Self.drop), .text("RAIN", Self.cyan), .text("\(rainIn(at: now) ?? 5)", Self.white), .text("MIN", Self.magenta)]
+        case .next:
+            guard let e = calendar.next(at: now) else { break }
+            let left = Int((e.start.timeIntervalSince(now) / 60).rounded(.up)), (hour, minute) = Self.hourMinute(e.start)
+            rows = [.text("NEXT", Self.cyan)] + (minute == ":00" ? [.text(Self.hourWord(e.start), Self.white)] : [.text(hour, Self.white), .text(minute, Self.white)])
+                + [.text("IN", Self.cyan), .text(left < 60 ? "\(left)M" : "\((left + 30) / 60)H", Self.magenta)]
         case .date: rows = [.text(cal.shortMonthSymbols[(c.month ?? 1) - 1].uppercased(), Self.magenta), .text("\(c.day ?? 1)", Self.white),
                             .text(cal.shortWeekdaySymbols[(c.weekday ?? 1) - 1].uppercased(), Self.cyan)]
         case .sky: rows = (wx.map { Weather.word($0.code) } ?? "SKY").map { .text(String($0), Self.cyan) }
@@ -1948,11 +1972,17 @@ enum Poster {
     }
 }
 
-// The next event today from the Mac's calendars (macOS asks once for access).
+// Today's events and the next two days', from the Mac's calendars (macOS asks once for access).
 final class NextEvent {
-    struct Event { var start: Date; var title: String }
+    struct Event {
+        var start: Date, minutes: Int, title: String
+        var end: Date { start.addingTimeInterval(Double(minutes) * 60) }
+    }
     private let store = EKEventStore()
-    private(set) var next: Event?
+    private(set) var events: [Event] = [], allowed = false
+    // The one to show: the next to start, within 16 hours (tonight's, or tomorrow morning's).
+    func next(at now: Date) -> Event? { events.first { $0.start > now && $0.start.timeIntervalSince(now) <= 16 * 3600 } }
+    var onLook: ((String) -> Void)?
     private var asked = false, lookedAt = Date.distantPast
 
     func want() {
@@ -1965,14 +1995,35 @@ final class NextEvent {
     }
 
     private func look() {
+        let ok: Bool, had = (allowed, events.count), first = lookedAt == .distantPast
         lookedAt = Date()
-        let ok: Bool
+        defer { if first || had != (allowed, events.count) { onLook?(allowed ? "calendar: \(events.count) events today and the next two days" : "calendar: no access") } }
         if #available(macOS 14, *) { ok = EKEventStore.authorizationStatus(for: .event) == .fullAccess } else { ok = EKEventStore.authorizationStatus(for: .event) == .authorized }
-        guard ok else { next = nil; return }
-        let now = Date(), end = Calendar.current.startOfDay(for: now).addingTimeInterval(86_400)
-        let events = store.events(matching: store.predicateForEvents(withStart: now, end: end, calendars: nil))
-        next = events.filter { !$0.isAllDay && $0.startDate > now }.min { $0.startDate < $1.startDate }
-            .map { Event(start: $0.startDate, title: String(($0.title ?? "").uppercased().prefix(40))) }
+        allowed = ok
+        guard ok else { events = []; return }
+        let now = Date(), end = now.addingTimeInterval(2 * 86_400)
+        events = store.events(matching: store.predicateForEvents(withStart: Calendar.current.startOfDay(for: now), end: end, calendars: nil))
+            .filter { !$0.isAllDay }.sorted { $0.startDate < $1.startDate }
+            .map { Event(start: $0.startDate, minutes: max(1, Int($0.endDate.timeIntervalSince($0.startDate) / 60)), title: String(($0.title ?? "").uppercased().prefix(24))) }
+    }
+}
+
+// How much daylight in Atlanta: 0 with the sun 6 degrees under, 1 from 6 over (about an hour from
+// one to the other). Worked out, not fetched. The same sum is in the bridge's rest.h.
+enum Sun {
+    static func light(_ d: Date = Date()) -> Double {
+        let v = min(1, max(0, (up(d) + 6) / 12))
+        return v * v * (3 - 2 * v)
+    }
+    // The sun's height, in degrees.
+    static func up(_ d: Date) -> Double {
+        let rad = Double.pi / 180, lat = 33.749 * rad, lon = -84.388
+        let days = d.timeIntervalSince1970 / 86_400
+        let day = (days - 10_957).truncatingRemainder(dividingBy: 365.25), hour = days.truncatingRemainder(dividingBy: 1) * 24
+        let b = (day - 80) * 360 / 365 * rad
+        let late = 9.87 * sin(2 * b) - 7.53 * cos(b) - 1.5 * sin(b)  // sundial against clock, minutes
+        let tilt = 23.44 * sin(b) * rad, turned = (hour + late / 60 + lon / 15 - 12) * 15 * rad
+        return asin(sin(lat) * sin(tilt) + cos(lat) * cos(tilt) * cos(turned)) / rad
     }
 }
 
@@ -1983,6 +2034,8 @@ final class Weather {
     struct Now: Equatable {
         var temp: Int, code: Int, high: Int, low: Int
         var rain = 0, rainAt: Date?  // the highest chance (%) in the next hours, and when
+        var wet: [Date] = []  // the hours of the coming day when rain is likelier than not
+        var rainStart: Date?  // when a dry spell ends in the next three hours
         var sunrise: [Date] = [], sunset: [Date] = []  // today's and tomorrow's
         var aqi: Int?, uv: Double?
     }
@@ -1994,7 +2047,7 @@ final class Weather {
         guard Date().timeIntervalSince(askedAt) > 900 else { return }
         askedAt = Date()
         let url = URL(string: "https://api.open-meteo.com/v1/forecast?\(Self.place)&current=temperature_2m,weather_code"
-                      + "&hourly=precipitation_probability&forecast_hours=8&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
+                      + "&hourly=precipitation_probability&forecast_hours=24&minutely_15=precipitation&forecast_minutely_15=12&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
                       + "&temperature_unit=fahrenheit&forecast_days=2")!
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2009,9 +2062,15 @@ final class Weather {
             local.dateFormat = "yyyy-MM-dd'T'HH:mm"
             local.timeZone = TimeZone(identifier: "America/New_York")
             if let h = j["hourly"] as? [String: Any], let times = h["time"] as? [String], let chance = h["precipitation_probability"] as? [Int],
-               let top = chance.indices.max(by: { chance[$0] < chance[$1] }) {
+               let top = chance.indices.prefix(8).max(by: { chance[$0] < chance[$1] }), times.count == chance.count {
+                now.wet = chance.indices.filter { chance[$0] >= 50 }.compactMap { local.date(from: times[$0]) }
                 now.rain = chance[top]
                 now.rainAt = local.date(from: times[top])
+            }
+            // Each quarter hour's rain (mm) is of the 15 minutes before its time.
+            if let q = j["minutely_15"] as? [String: Any], let times = q["time"] as? [String], let mm = (q["precipitation"] as? [Any])?.map({ ($0 as? NSNumber)?.doubleValue ?? 0 }),
+               let wet = mm.firstIndex(where: { $0 >= 0.1 }), wet > 0, wet < times.count {
+                now.rainStart = local.date(from: times[wet])?.addingTimeInterval(-900)
             }
             now.sunrise = (d["sunrise"] as? [String] ?? []).compactMap(local.date)
             now.sunset = (d["sunset"] as? [String] ?? []).compactMap(local.date)
@@ -2244,7 +2303,6 @@ final class PanelBridge {
     private(set) var address: String?
     private(set) var linked = false  // the bridge has the panel over Bluetooth
     private(set) var size = (w: 96, h: 16)
-    var onAck: ((Int, Int) -> Void)?  // pictures and stretches it took
 
     init() {
         sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -2281,9 +2339,6 @@ final class PanelBridge {
                 heardAt = Date()
                 if words.count >= 4 { size = (Int(words[1]) ?? 96, Int(words[2]) ?? 16); linked = words[3] == "1" }
                 lock.unlock()
-            } else if n >= 8, String(decoding: buf[0..<4], as: UTF8.self) == "PNLK" {
-                let pictures = Int(buf[4]) << 8 | Int(buf[5]), stretches = Int(buf[6]) << 8 | Int(buf[7])
-                DispatchQueue.main.async { self.onAck?(pictures, stretches) }
             }
         }
     }

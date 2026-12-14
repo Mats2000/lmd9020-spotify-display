@@ -286,8 +286,8 @@ struct PanelPage: View {
         .off: "Dark.",
     ]
     static let idleNames: [PanelShow.IdlePage: String] = [
-        .clock: "the time", .meal: "a meal", .date: "the date", .sky: "the sky", .highLow: "the high and low", .rain: "the rain chance",
-        .sun: "sunrise or sunset", .moon: "the moon", .air: "air and UV", .last: "the last song", .event: "your next event", .countdown: "your countdown",
+        .day: "your day", .clock: "the time", .soon: "rain on its way", .next: "the time to your next event", .meal: "a meal", .date: "the date", .sky: "the sky", .highLow: "the high and low", .rain: "the rain chance",
+        .sun: "sunrise or sunset", .moon: "the moon", .air: "air and UV", .last: "the last song", .event: "your next event's name", .countdown: "your countdown",
     ]
     static let still: [PanelShow.Content] = [.colours, .bars, .text, .off]
 

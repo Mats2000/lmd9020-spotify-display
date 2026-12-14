@@ -1,24 +1,26 @@
 // The LED panel's bridge: an ESP32-C3 beside the CoolLEDUX panel, holding its Bluetooth link
 // close and fast, fed by Show Control over Wi-Fi (UDP). Live, it plays what the Mac streams;
-// resting (the Mac says so, or goes quiet for 10 s) it plays the 30-minute timeline the Mac
-// keeps it stocked with; 30 minutes with nothing from the Mac, it switches the panel off until
-// the Mac is back. The protocol and its pacing: tools/showcontrol/panel/README.md.
+// resting (the Mac says so, goes quiet for 10 s, or was never there) it plays its own show
+// (rest.h). See README.md.
 
 #include <Arduino.h>
 #include <BLEDevice.h>
+#include <HTTPClient.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <esp_task_wdt.h>
 #include <stdarg.h>
 #include <vector>
 
+#include "rest.h"
 #include "secrets.h"
 
 static const uint16_t LISTEN = 4215;    // from the Mac
 static const uint16_t ANNOUNCE = 4216;  // "PANEL1 ..." to the Mac, every 2 s
 static const uint16_t LOGS = 4212;      // log lines to the Mac (display.log)
 static const uint32_t QUIET_MS = 10000;            // the Mac this long silent: resting
-static const uint32_t ALONE_MS = 30UL * 60 * 1000; // this long: the panel off
-static const size_t POOL_MAX = 140 * 1024;         // timeline frames kept, in bytes
+static const uint32_t LOST_MS = 10UL * 60 * 1000;  // no panel this long: start over
+static const int DAY = 230, NIGHT = 179;            // its own brightness: 90% by day, 70% by night
 
 static WiFiUDP udp;
 static IPAddress macIP;
@@ -42,8 +44,6 @@ static void say(const char* fmt, ...) {
 
 // MARK: Frames
 
-typedef std::vector<uint8_t> Bytes;
-
 // 01, the length and body with 01/02/03 escaped as 02 05/06/07, then 03.
 static Bytes frame(const uint8_t* body, size_t n) {
     Bytes out;
@@ -58,13 +58,6 @@ static Bytes frame(const uint8_t* body, size_t n) {
     out.push_back(0x03);
     return out;
 }
-
-// A picture as the Mac sends it: the start (02, CRC, length, 00 01 01: 12 bytes) and the program
-// already packed.
-struct Picture {
-    Bytes start, packed;
-    bool empty() const { return start.empty(); }
-};
 
 // Its frames: the start, the data in 420-byte pieces (03 00, total, piece, size, data, XOR of
 // all but the 03), then play (1A 00).
@@ -103,7 +96,7 @@ static volatile bool waiting = false, answered = false;
 static volatile int expectPiece = -1;
 static uint32_t sentAt = 0, breathUntil = 0, nextFrameAt = 0;
 static float framePace = 70;  // ms between frames
-static int missed = 0;
+static int missed = 0, silences = 0;
 
 static volatile uint32_t notifies = 0, framesSent = 0, framesAnswered = 0;
 static char firstReply[64] = "";
@@ -176,6 +169,8 @@ static void writeParts(const std::vector<Bytes>& ps) {
     if (!now.empty()) write(now);
 }
 
+static void freshLink();
+
 static void link() {
     if (linked) return;
     if (!found) {
@@ -215,6 +210,7 @@ static void link() {
     }
     if (chr->canNotify()) chr->registerForNotify(onNotify);
     linked = true;
+    freshLink();
     say("linked, MTU %d", client->getMTU());
 }
 
@@ -224,17 +220,45 @@ static Picture live;            // the Mac's newest live picture
 static bool liveNew = false;
 static bool resting = true;     // the Mac said rest (or went quiet)
 static int brightnessWanted = -1, powerWanted = -1;
+static int macLevel = -1, ownLevel = -1;  // the Mac's last brightness, and ours while resting
 static bool heldOff = false;  // the Mac's Blackout: off until it says on, whatever else comes
 static bool panelOff = false;
 
-// The timeline: pictures by number, and stretches of time each looping some of them.
-static std::vector<Picture> pool;
-static size_t poolBytes = 0;
-struct Stretch { uint32_t start, length; uint16_t first; uint8_t count; uint16_t every; };
-static std::vector<Stretch> timeline;
-static uint32_t timelineAt = 0;
-static int lastShown = -1;      // pool index up now (-2: a live picture)
 static Bytes lastStart;         // the start of the picture up now: the same again isn't sent
+
+// Its own show, from the firmware (rest/rest.bin).
+extern const uint8_t restArt[] asm("_binary_rest_rest_bin_start");
+static Rest rest;
+
+static time_t clockNow() {  // 0 until the time has come from the network
+    time_t now = time(nullptr);
+    return now > 1700000000 ? now : 0;
+}
+
+// Whatever should be up now, sent again.
+static void redraw() {
+    lastStart.clear();
+    rest.again();
+    liveNew = !live.empty();
+}
+
+// A panel just linked may be off, at any brightness, showing anything.
+static void freshLink() {
+    if (!heldOff) powerWanted = 1;
+    ownLevel = -1;
+    if (!resting) brightnessWanted = macLevel;
+    missed = silences = 0;
+    redraw();
+}
+
+static void setResting(bool on) {
+    if (on == resting) return;
+    resting = on;
+    ownLevel = -1;
+    if (on) rest.restart();
+    else brightnessWanted = macLevel;  // the Mac only sends changes
+    redraw();
+}
 
 static void sendPicture(const Picture& p) {
     if (p.empty()) return;
@@ -263,13 +287,19 @@ static void pump() {
     if (waiting) {
         if (answered) {
             waiting = false;
-            missed = 0;
+            missed = silences = 0;
             framePace = max(70.0f, framePace * 0.96f);
             breathUntil = now + 40;
         } else if (now - sentAt > 400) {
             waiting = false;
             framePace = min(500.0f, framePace * 1.4f);
-            if (++missed >= 6) { say("the panel stopped answering: resting 2 s"); breathUntil = now + 2000; missed = 0; }
+            if (resting) redraw();  // a page that holds must land
+            if (++missed >= 6) {
+                say("the panel stopped answering: resting 2 s");
+                breathUntil = now + 2000;
+                missed = 0;
+                if (++silences >= 5) { say("still silent: linking again"); silences = 0; client->disconnect(); return; }
+            }
         } else return;
     }
     if ((int32_t)(now - breathUntil) < 0) return;
@@ -279,7 +309,11 @@ static void pump() {
         write(frame(b, 2));
         panelOff = powerWanted == 0;
         powerWanted = -1;
-        lastStart.clear();  // after it's back on, the picture again
+        if (!panelOff) {  // after it's back on, the brightness and the picture again
+            ownLevel = -1;
+            if (!resting) brightnessWanted = macLevel;
+            redraw();
+        }
         return;
     }
     if (brightnessWanted >= 0) {
@@ -293,17 +327,10 @@ static void pump() {
         if (liveNew) { liveNew = false; sendPicture(live); nextFrameAt = now + (uint32_t)framePace; }
         return;
     }
-    // Resting: the timeline's picture for now.
-    uint32_t t = now - timelineAt;
-    for (const Stretch& s : timeline) {
-        if (t < s.start || t >= s.start + s.length || s.count == 0) continue;
-        int id = s.first + (s.every ? (t - s.start) / s.every % s.count : 0);
-        if (id < (int)pool.size() && id != lastShown) {
-            lastShown = id;
-            sendPicture(pool[id]);
-            nextFrameAt = now + (uint32_t)framePace;
-        }
-        return;
+    Picture p;
+    if (rest.next(now, clockNow(), p)) {
+        sendPicture(p);
+        nextFrameAt = now + (uint32_t)framePace;
     }
 }
 
@@ -311,14 +338,6 @@ static void pump() {
 
 static uint16_t be16(const uint8_t* p) { return (p[0] << 8) | p[1]; }
 static uint32_t be32(const uint8_t* p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
-
-static Picture picture(const uint8_t* p, size_t n) {
-    Picture out;
-    if (n < 12) return out;
-    out.start.assign(p, p + 12);
-    out.packed.assign(p + 12, p + n);
-    return out;
-}
 
 static void receive() {
     static uint8_t buf[1500];
@@ -335,39 +354,78 @@ static void receive() {
         size_t m = n - 4;
         switch (buf[3]) {
         case 'S': live = picture(p, m); liveNew = true; break;         // a live picture
-        case 'M': if (m >= 1) { resting = p[0] == 0; lastShown = -1; if (!resting) lastStart.clear(); } break;  // 1 live, 0 rest
-        case 'B': if (m >= 1) brightnessWanted = p[0]; break;
+        case 'M': if (m >= 1) { setResting(p[0] == 0); if (!resting) lastStart.clear(); } break;  // 1 live, 0 rest
+        case 'B': if (m >= 1) { macLevel = p[0]; if (!resting) brightnessWanted = macLevel; } break;
         case 'O': if (m >= 1) { heldOff = !p[0]; powerWanted = p[0] ? 1 : 0; } break;
-        case 'C': pool.clear(); poolBytes = 0; timeline.clear(); break; // a new timeline coming
-        case 'F':                                                     // one of its pictures
-            if (m >= 14) {
-                uint16_t id = be16(p);
-                Picture pic = picture(p + 2, m - 2);
-                if (poolBytes + pic.packed.size() > POOL_MAX) break;
-                if (pool.size() <= id) pool.resize(id + 1);
-                poolBytes += pic.packed.size();
-                pool[id] = pic;
+        case 'E':                                                     // a coming event, or none
+            if (m >= 2 && p[1] == 0) rest.events.clear();
+            else if (m > 10 && p[0] < p[1] && p[1] <= 8) {
+                rest.events.resize(p[1]);
+                Event& e = rest.events[p[0]];
+                e.start = be32(p + 2);
+                e.minutes = be16(p + 6);
+                e.width = min<int>(be16(p + 8), 600);
+                e.title.assign(p + 10, p + m);
             }
             break;
-        case 'T':                                                     // stretches of it
-            for (size_t at = 2; at + 13 <= m; at += 13) {
-                const uint8_t* e = p + at;
-                timeline.push_back({be32(e), be32(e + 4), be16(e + 8), e[10], be16(e + 11)});
-            }
-            break;
-        case 'G': {                                                   // starting now
-            timelineAt = millis();
-            lastShown = -1;
-            uint8_t ack[8] = {'P', 'N', 'L', 'K', uint8_t(pool.size() >> 8), uint8_t(pool.size()), uint8_t(timeline.size() >> 8), uint8_t(timeline.size())};
-            udp.beginPacket(macIP, ANNOUNCE);
-            udp.write(ack, sizeof ack);
-            udp.endPacket();
-            say("timeline: %u pictures (%u KB), %u stretches", (unsigned)pool.size(), (unsigned)(poolBytes / 1024), (unsigned)timeline.size());
-            break;
-        }
         default: break;  // 'H': only hello
         }
     }
+}
+
+// MARK: On its own
+
+// Resting, the brightness follows the sun, a few steps at a time; without the time yet, halfway.
+static void followSun() {
+    static uint32_t at = 0;
+    if (!resting || !linked || (ownLevel >= 0 && millis() - at < 10000)) return;
+    at = millis();
+    int want = clockNow() ? NIGHT + (int)((DAY - NIGHT) * sunlight(time(nullptr)) + 0.5f) : (DAY + NIGHT) / 2;
+    if (ownLevel >= 0 && abs(want - ownLevel) < 3 && want != DAY && want != NIGHT) return;
+    if (want != ownLevel) brightnessWanted = ownLevel = want;
+}
+
+static std::string fetch(const char* url) {
+    HTTPClient http;
+    http.setConnectTimeout(3000);
+    http.setTimeout(4000);
+    std::string out;
+    if (http.begin(url)) {
+        if (http.GET() == 200) out = http.getString().c_str();
+        http.end();
+    }
+    return out;
+}
+
+// Atlanta's weather and air from Open-Meteo (free, no key), every 15 minutes while resting. It
+// holds the loop a moment, so only under a page that isn't moving.
+static void lookOutside() {
+    static uint32_t at = 0, wait = 0, gotAt = 0;
+    if (rest.weather.known && millis() - gotAt > 3UL * 3600 * 1000) rest.weather = Weather();  // too old to show
+    if (!resting || WiFi.status() != WL_CONNECTED || !clockNow() || millis() - at < wait) return;
+    if (rest.started() && !rest.holds()) return;
+    at = millis();
+    bool ok = readWeather(fetch("http://api.open-meteo.com/v1/forecast?latitude=33.749&longitude=-84.388&timezone=America%2FNew_York"
+                                "&current=temperature_2m,weather_code&hourly=precipitation_probability&forecast_hours=24"
+                                "&minutely_15=precipitation&forecast_minutely_15=12"
+                                "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&temperature_unit=fahrenheit&forecast_days=2"), rest.weather);
+    if (ok) {
+        gotAt = millis();
+        readAir(fetch("http://air-quality-api.open-meteo.com/v1/air-quality?latitude=33.749&longitude=-84.388&timezone=America%2FNew_York&current=us_aqi,uv_index"), rest.weather);
+    }
+    wait = (ok ? 15 : 2) * 60000;
+    say(ok ? "weather: %d degrees, code %d" : "no weather", rest.weather.temp, rest.weather.code);
+}
+
+// Left alone for weeks: Wi-Fi asked again each minute it's down, and a fresh start when the panel
+// can't be found (the watchdog does the same for a Bluetooth call that never comes back).
+static void lookAfter() {
+    static uint32_t wifiAt = 0, linkedAt = 0;
+    uint32_t now = millis();
+    if (WiFi.status() == WL_CONNECTED) wifiAt = now;
+    else if (now - wifiAt > 60000) { wifiAt = now; WiFi.reconnect(); }
+    if (linked) linkedAt = now;
+    else if (now - linkedAt > LOST_MS) { say("no panel for 10 minutes: starting over"); delay(100); ESP.restart(); }
 }
 
 // MARK: Setup and loop
@@ -378,11 +436,15 @@ void setup() {
     // Wi-Fi's modem sleep stays on: with Bluetooth sharing the radio, the chip aborts at start
     // without it (coex_core_enable).
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+    configTzTime("EST5EDT,M3.2.0,M11.1.0", "pool.ntp.org", "time.google.com");
+    if (!rest.art.open(restArt)) say("no show of its own in this firmware");
     udp.begin(LISTEN);
     BLEDevice::init("TILES panel bridge");
     BLEScan* scan = BLEDevice::getScan();
     scan->setAdvertisedDeviceCallbacks(new Finder());
     scan->setActiveScan(true);
+    esp_task_wdt_init(120, true);
+    enableLoopWDT();
     say("panel bridge up");
 }
 
@@ -400,21 +462,19 @@ void loop() {
             udp.endPacket();
         }
     }
-    // The Mac quiet: rest; quiet half an hour: the panel off (it comes back with the Mac). Timed
-    // from now, after receive() (a packet just in would make an earlier `now` wrap round).
-    uint32_t quiet = millis() - heardAt;
-    if (!resting && quiet > QUIET_MS) { resting = true; lastShown = -1; }
-    if (!panelOff && powerWanted < 0 && quiet > ALONE_MS) {
-        say("no Show Control for 30 minutes: panel off");
-        powerWanted = 0;
-    }
+    // The Mac quiet: rest. Timed from now, after receive() (a packet just in would make an earlier
+    // `now` wrap round).
+    if (!resting && millis() - heardAt > QUIET_MS) setResting(true);
     link();
+    followSun();
+    lookOutside();
+    lookAfter();
     pump();
     static uint32_t told = 0;
     if (now - told > 5000) {
         told = now;
-        say("status: linked %d, MTU %d, replies %u, frames sent %u, answered %u, first reply %s", linked, client ? client->getMTU() : 0,
-            (unsigned)notifies, (unsigned)framesSent, (unsigned)framesAnswered, firstReply);
+        say("status: linked %d, MTU %d, replies %u, frames sent %u, answered %u, heap %u, first reply %s", linked, client ? client->getMTU() : 0,
+            (unsigned)notifies, (unsigned)framesSent, (unsigned)framesAnswered, (unsigned)ESP.getFreeHeap(), firstReply);
     }
     delay(2);
 }
