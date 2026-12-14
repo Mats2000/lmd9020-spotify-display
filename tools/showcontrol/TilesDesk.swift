@@ -101,7 +101,7 @@ final class TilesDesk {
             show.strobe = isDown
         case 20:  // Blackout: a hit toggles, a double hit fades out over a bar
             guard isDown else { return }
-            if double { fadeOut() } else { fading?.invalidate(); show.blackout.toggle() }
+            if double { fadeOut() } else if fading != nil { endFade() } else { show.blackout.toggle() }  // a hit mid-fade brings it back
         case 21:  // the LMD's hologram in the cover's place: 1113, the globe, the E, round (never the album art)
             guard isDown else { return }
             show.lmdCover = show.lmdCover >= 1 && show.lmdCover < 3 ? show.lmdCover + 1 : 1
@@ -166,14 +166,20 @@ final class TilesDesk {
 
     private func fadeOut() {
         guard let show else { return }
-        fading?.invalidate()
+        endFade()
         show.blackout = false
-        let start = show.master, bar = 4 * ((show.rig.beatGrid.1 > 0.25) ? show.rig.beatGrid.1 : 0.5), began = Date()
+        let bar = 4 * ((show.rig.beatGrid.1 > 0.25) ? show.rig.beatGrid.1 : 0.5), began = Date()
         fading = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] t in
             let f = Date().timeIntervalSince(began) / bar
-            if f >= 1 { t.invalidate(); show.blackout = true; show.master = start; self?.fading = nil }
-            else { show.master = Int(Double(start) * (1 - f)) }
+            if f >= 1 { t.invalidate(); show.blackout = true; self?.endFade() }
+            else { show.deskFade = 1 - f }
         }
+    }
+
+    private func endFade() {
+        fading?.invalidate()
+        fading = nil
+        show?.deskFade = 1
     }
 
     // Tap tempo: four or more taps set the beat, landing on the last; held 2 s, the music's again.

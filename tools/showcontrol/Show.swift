@@ -67,6 +67,10 @@ final class Show: ObservableObject {
     @Published var master: Int = UserDefaults.standard.object(forKey: "master") as? Int ?? 100 {
         didSet { UserDefaults.standard.set(master, forKey: "master"); pushPlan(); applyTiles(); panelDesk() }
     }
+    // The TILES desk's fade to blackout, over the master: never saved, so a fade cut short can't leave
+    // the master down.
+    var deskFade = 1.0 { didSet { pushPlan(); applyTiles(); panelDesk() } }
+    private var level: Int { Int((Double(master) * deskFade).rounded()) }
     // Blackout: everything dark, the screens too (the display and this Mac's screen); over Flash and Strobe.
     @Published var blackout = false { didSet { wake(); pushPlan(); applyTiles(); panelDesk(); blackOthers() } }
     // Strobe, held: every light white on each beat, dark between.
@@ -362,7 +366,7 @@ final class Show: ObservableObject {
         }
     }
 
-    private func panelDesk() { panel.desk(blackout: blackout, flash: flash, master: master) }
+    private func panelDesk() { panel.desk(blackout: blackout, flash: flash, master: level) }
     private func panelSong() { panel.song(title: title, artist: artist, colours: screenColours) }
     private var screenColours: [RGB] {
         if let p = pilotColours { return Self.three(p) }
@@ -707,7 +711,7 @@ final class Show: ObservableObject {
             if palette == .single { (t.main, t.second, t.accent) = (paletteColour, paletteColour, paletteColour) }
         }
         if tilesMatch, showColours.count >= 3 { (t.main, t.second, t.accent) = (showColours[0], showColours[1], showColours[2]) }
-        t.brightness = blackout ? 0 : t.brightness * master / 100
+        t.brightness = blackout ? 0 : t.brightness * level / 100
         if blackout { t.glow = .off }
         if flash {
             let white = RGB(255, 255, 255)
@@ -1054,7 +1058,7 @@ final class Show: ObservableObject {
             if pin.hasPrefix("bulb:"), let b = BulbStyle(rawValue: String(pin.dropFirst(5))) { f.settings.bulb = b }
             return f
         }
-        p.master = Double(master) / 100
+        p.master = Double(level) / 100
         p.preview = fixtures.first { $0.id == light?.settings.mirror }?.settings.look ?? look  // a family's is its main's
         p.previewSegments = light.map { $0.kind == .govee ? $0.segments : 1 } ?? 14
         p.lampsOn = lampsOn
@@ -1063,11 +1067,11 @@ final class Show: ObservableObject {
         p.strobe = strobe
         (p.punch, p.sparkle) = autoBands
         p.house = house
-        p.houseLevel = Double(master) / 100
-        if master < 100 {
+        p.houseLevel = Double(level) / 100
+        if level < 100 {
             p.fixtures = p.fixtures.map { f in
                 var f = f
-                f.settings.brightness = f.settings.brightness * master / 100
+                f.settings.brightness = f.settings.brightness * level / 100
                 return f
             }
         }
