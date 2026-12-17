@@ -10,9 +10,6 @@ by itself, for as long as it has power.
 Give the board its own USB charger, not the Mac's port. From power alone it finds the panel,
 switches it on and plays the show built into its firmware:
 
-- The day, for 40 s between every few pages: today down the sign from midnight to midnight, a
-  quarter of an hour a row. The sky by the sun's height, rain falling in the hours it's likelier
-  than not, events as blocks, a bright line for now, and what's behind it dark.
 - The time, the meal for its hour, the date, the sky, high and low, rain, the next sunrise or
   sunset, the moon, air and UV (10 s each, the meal 15), then a loop for a minute, all 14 by turns,
   in the Sentia colours.
@@ -26,7 +23,8 @@ switches it on and plays the show built into its firmware:
   plays the loops, plus the clock and the pages that need no weather if it has had the time since
   it was plugged in.
 - 90% brightness by day, 70% by night, following Atlanta's sun (`DAY` and `NIGHT` in
-  main.cpp).
+  main.cpp). After midnight, 20 minutes without Show Control puts the sign to sleep until dawn;
+  Show Control coming back wakes it.
 - Show Control takes over the moment it's heard, and the board carries on when it goes quiet. A
   Blackout holds until Show Control lifts it or the board is replugged.
 - Left alone, it asks for Wi-Fi again each minute it's down, links again to a panel that stops

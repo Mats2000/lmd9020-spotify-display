@@ -57,31 +57,6 @@ int main(int, char** argv) {
     CHECK(near(1782037620) && near(1782089460), "%f %f", sunlight(1782037620), sunlight(1782089460));
     CHECK(sunlight(1797269400) == 1 && sunlight(1797224400) == 0, "noon or midnight");
 
-    // The app's day, frame by frame.
-    ref = file(out + "/day.ref");
-    DayView view;
-    time_t noon = 1797224400 + (14 * 60 + 5) * 60;
-    tm lt;
-    localtime_r(&noon, &lt);
-    std::vector<Event> booked(3);
-    int hours[3][2] = {{600, 60}, {930, 90}, {1020, 20}};
-    for (int i = 0; i < 3; i++) { booked[i].start = 1797224400 + hours[i][0] * 60; booked[i].minutes = hours[i][1]; }
-    size_t at = 0, biggest = 0;
-    for (int f = 0; f < DayView::FRAMES; f++) {
-        size_t n = ref[at] << 8 | ref[at + 1];
-        Bytes theirs = program(picture(&ref[at + 2], n));
-        Picture mine = view.frame(f, noon, lt, booked, 7u << 20);
-        Bytes m = program(mine);
-        biggest = std::max(biggest, mine.packed.size());
-        at += 2 + n;
-        int away = 0;
-        for (size_t i = 38; i < m.size() && i < theirs.size(); i++) away += m[i] != theirs[i];
-        CHECK(m.size() == theirs.size() && away <= 4, "day frame %d: %d bytes apart", f, away);
-        if (f == 0) strip(mine);
-    }
-    CHECK(at == ref.size(), "day.ref has more");
-    printf("day frames up to %zu bytes packed\n", biggest);
-
     size_t most = 0;
     for (int s = 0; s < rest.art.sets; s++) for (int i = 0; i < rest.art.count(s); i++) { Picture p = rest.art.get(s, i); program(p); most = std::max(most, p.packed.size()); }
 
@@ -91,7 +66,6 @@ int main(int, char** argv) {
     CHECK(readWeather(sky, w), "weather");
     CHECK(w.temp == 64 && w.code == 3 && w.high == 66 && w.low == 54 && w.rain == 52 && w.rainHour == 23, "%d %d %d %d %d %d", w.temp, w.code, w.high, w.low, w.rain, w.rainHour);
     CHECK(w.rise[1] == 455 && w.set[0] == 1050, "%d %d", w.rise[1], w.set[0]);
-    CHECK(w.wet == (1u << 23), "%x", w.wet);
     CHECK(w.rainStart == 16 * 60 + 30, "rain at %d", w.rainStart);
     CHECK(readAir(R"({"current_units":{"us_aqi":"USAQI"},"current":{"time":"x","us_aqi":34,"uv_index":0.25}})", w) && w.aqi == 34 && w.uv == 0, "air");
 
@@ -135,7 +109,7 @@ int main(int, char** argv) {
     }
     CHECK(soons > 10, "%d", soons);
     CHECK(left.count("9AM") && left.count(":30") && left.count("16H") && left.count("1H"), "countdown words");
-    CHECK(first == Rest::DAY, "starts on %d", first);
+    CHECK(first == Rest::CLOCK, "starts on %d", first);
     CHECK(turns.size() == Rest::LOOP + 1, "%zu turns", turns.size());
     for (int v = -20; v <= 120; v++) CHECK(rest.art.find(std::to_string(v) + "°").px, "%d", v);
     for (int s = 0; s < rest.art.loops + 3; s++) strip(rest.art.get(s, rest.art.count(s) / 2));

@@ -236,7 +236,6 @@ struct Weather {
     bool known = false, air = false;
     int temp = 0, code = 0, high = 0, low = 0, rain = 0, rainHour = 0, aqi = 0, uv = 0;
     int rise[2] = {0, 0}, set[2] = {0, 0};  // minutes into today and tomorrow
-    uint32_t wet = 0;    // today's coming hours when rain is likelier than not, a bit each
     int rainStart = -1;  // the minute of the day a dry spell ends, in the next three hours
 };
 
@@ -281,10 +280,8 @@ static bool readWeather(const std::string& json, Weather& w) {
     for (int i = 0; i < 2; i++) { w.rise[i] = minutes(rise[i]); w.set[i] = minutes(set[i]); }
     auto times = values(json, "hourly", "time"), chance = values(json, "hourly", "precipitation_probability");
     w.rain = 0;
-    w.wet = 0;
     for (size_t i = 0; i < chance.size() && i < times.size(); i++) {
         int c = atoi(chance[i].c_str());
-        if (c >= 50 && times[i].substr(0, 10) == times[0].substr(0, 10)) w.wet |= 1u << (minutes(times[i]) / 60);
         if (i >= 8) continue;  // the rain page is about the next 8 hours
         if (i == 0 || c > w.rain) { w.rain = c; w.rainHour = minutes(times[i]) / 60; }
     }
@@ -307,81 +304,10 @@ static bool readAir(const std::string& json, Weather& w) {
     return w.air = true;
 }
 
-// MARK: The day
-
-// The whole of today down the panel, midnight to midnight, a quarter of an hour a row: the sky by
-// the sun's height, rain falling through its hours, events as blocks, a line for now and what's
-// behind it dark. Panel.swift draws the same (day); rest/test.cpp compares them.
-class DayView {
-public:
-    static const int FRAMES = 26;
-
-    Picture frame(int f, time_t now, const tm& t, const std::vector<Event>& events, uint32_t wet) {
-        if (made != t.tm_year * 366 + t.tm_yday) skies(t);
-        static const uint8_t drops[H] = {0, 8, 3, 10, 1, 6, 12, 4, 9, 2, 7, 11, 5, 0, 8, 3};  // where each column's drops are
-        const int line = t.tm_hour * 4 + t.tm_min / 15;
-        tm m = t;
-        m.tm_hour = m.tm_min = m.tm_sec = 0;
-        m.tm_isdst = -1;
-        const time_t midnight = mktime(&m);
-        auto row = [&](time_t at) {
-            tm e;
-            localtime_r(&at, &e);
-            return at < midnight ? 0 : e.tm_yday == t.tm_yday && e.tm_year == t.tm_year ? e.tm_hour * 4 + e.tm_min / 15 : W;
-        };
-        bool block[W] = {};
-        for (const Event& e : events) {
-            time_t end = (time_t)e.start + e.minutes * 60;
-            int from = row(e.start), to = row(end);
-            if (from >= W || end <= midnight) continue;
-            to = to - from > 2 ? to - 1 : from + 2;  // a row's gap before the next
-            for (int r = from; r < to && r < W; r++) block[r] = true;
-        }
-        const float glow = 0.35f + 0.25f * sinf(f / 26.0f * 2 * (float)M_PI);
-        Bytes px(W * H * 2, 0);
-        for (int r = 0; r < W; r++) {
-            for (int x = 0; x < H; x++) {
-                Level c = fade(sky[r], r < line ? 0.2f : 0.75f);
-                if (r >= line && (wet >> (r / 4) & 1) && (r + 26 - f + drops[x]) % 13 < 2) c = {3, 13, 15};
-                if (x > 2 && x < 13 && block[r]) c = fade(x == 3 || x == 12 ? Level{15, 0, 15} : WHITEST, r < line ? 0.25f : 1);
-                if (r == line) c = WHITEST;
-                else if (abs(r - line) == 1) c = mix(c, WHITEST, glow);
-                size_t i = (r * H + H - 1 - x) * 2;
-                px[i] = (int)(c.r + 0.5f);
-                px[i + 1] = (int)(c.g + 0.5f) << 4 | (int)(c.b + 0.5f);
-            }
-        }
-        return still(px);
-    }
-
-private:
-    struct Level { float r, g, b; };  // of the panel's 16 shades
-    const Level WHITEST = {15, 15, 15};
-    Level sky[W];
-    int made = -1;
-
-    static Level mix(Level a, Level b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
-    static Level fade(Level c, float t) { return {c.r * t, c.g * t, c.b * t}; }
-
-    void skies(const tm& t) {
-        const Level night = {0, 0, 2}, purple = {6, 2, 11}, pink = {15, 4, 11}, blue = {8, 10, 15};
-        for (int r = 0; r < W; r++) {
-            tm m = t;
-            m.tm_hour = r / 4;
-            m.tm_min = r % 4 * 15;
-            m.tm_sec = 0;
-            m.tm_isdst = -1;
-            float up = sunUp(mktime(&m));
-            sky[r] = up < -12 ? night : up < -3 ? mix(night, purple, (up + 12) / 9) : up < 3 ? mix(purple, pink, (up + 3) / 6) : up < 14 ? mix(pink, blue, (up - 3) / 11) : blue;
-        }
-        made = t.tm_year * 366 + t.tm_yday;
-    }
-};
-
 // MARK: The turns
 
-// The day for 40 s between every few pages, each page for 10 s (a meal 15, a title as long as it
-// takes), a loop for a minute at the end, as Show Control rests. Rain on its way and an event within the hour come round twice. Without the time
+// Each page for 10 s (a meal 15, a title as long as it takes), then a loop for a minute, as Show
+// Control rests. Rain on its way and an event within the hour come round twice. Without the time
 // yet, loop after loop.
 class Rest {
 public:
@@ -389,11 +315,11 @@ public:
     Weather weather;
     std::vector<Event> events;
 
-    enum Turn { DAY, CLOCK, SOON, NEXT, TITLE, MEAL, DATE, SKY, HIGHLOW, RAIN, SUN, MOON, AIR, LOOP };
+    enum Turn { CLOCK, SOON, NEXT, TITLE, MEAL, DATE, SKY, HIGHLOW, RAIN, SUN, MOON, AIR, LOOP };
 
     bool started() const { return place >= 0; }
     Turn turn() const { return order(place < 0 ? 0 : place); }
-    bool holds() const { Turn t = turn(); return t != MEAL && t != LOOP && t != TITLE && t != DAY; }  // a page that stays still
+    bool holds() const { Turn t = turn(); return t != MEAL && t != LOOP && t != TITLE; }  // a page that stays still
     void again() { key = -1; }
     void restart() { place = -1; again(); }
 
@@ -412,11 +338,10 @@ public:
         }
         Turn on = turn();
         uint32_t in = ms - since;
-        int k = on == DAY ? (t.tm_hour * 4 + t.tm_min / 15) * 32 + in / 100 % DayView::FRAMES : on == LOOP || on == MEAL ? in / 80 % art.count(set()) : on == TITLE ? in / 100 : on == CLOCK || on == SOON || on == NEXT ? t.tm_min : 0;
+        int k = on == LOOP || on == MEAL ? in / 80 % art.count(set()) : on == TITLE ? in / 100 : on == CLOCK || on == SOON || on == NEXT ? t.tm_min : 0;
         if (k == key) return false;
         key = k;
-        if (on == DAY) out = day.frame(k % 32, now, t, events, weather.known ? weather.wet : 0);
-        else if (on == LOOP || on == MEAL) out = art.get(set(), k);
+        if (on == LOOP || on == MEAL) out = art.get(set(), k);
         else if (on == MOON) out = art.get(art.loops + 3, phase());
         else if (on == TITLE) out = running(greys, width, k * 2);
         else {
@@ -504,28 +429,27 @@ public:
     }
 
 private:
-    static const int PLACES = 19;
+    static const int PLACES = 15;
     static Turn order(int i) {
-        static const Turn turns[PLACES] = {DAY, CLOCK, SOON, NEXT, TITLE, DAY, MEAL, DATE, SKY, HIGHLOW, DAY, SOON, NEXT, RAIN, SUN, MOON, AIR, DAY, LOOP};
+        static const Turn turns[PLACES] = {CLOCK, SOON, NEXT, TITLE, MEAL, DATE, SKY, HIGHLOW, SOON, NEXT, RAIN, SUN, MOON, AIR, LOOP};
         return turns[i];
     }
     uint32_t since = 0;
     int place = -1, loop = 0, key = -1, width = 0;
     Bytes greys;  // the title running now
-    DayView day;
     time_t now = 0;
     tm t = {};
 
     uint32_t length() const {
         Turn on = turn();
-        return on == LOOP ? 60000 : on == DAY ? 40000 : on == MEAL ? 15000 : on == TITLE ? (width + W) / 2 * 100 : 10000;
+        return on == LOOP ? 60000 : on == MEAL ? 15000 : on == TITLE ? (width + W) / 2 * 100 : 10000;
     }
     bool ready() const {
         switch (turn()) {
         case LOOP: return true;
-        case DAY: case CLOCK: case MEAL: case DATE: case MOON: return now != 0;
+        case CLOCK: case MEAL: case DATE: case MOON: return now != 0;
         case SOON: return now && rainIn();
-        case NEXT: return now && coming() && (place < 10 || coming()->start - now <= 3600);
+        case NEXT: return now && coming() && (place < 8 || coming()->start - now <= 3600);
         case TITLE: return now && coming();
         case AIR: return now && weather.air;
         default: return now && weather.known;

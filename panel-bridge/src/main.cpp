@@ -20,6 +20,7 @@ static const uint16_t ANNOUNCE = 4216;  // "PANEL1 ..." to the Mac, every 2 s
 static const uint16_t LOGS = 4212;      // log lines to the Mac (display.log)
 static const uint32_t QUIET_MS = 10000;            // the Mac this long silent: resting
 static const uint32_t LOST_MS = 10UL * 60 * 1000;  // no panel this long: start over
+static const uint32_t SLEEP_MS = 20UL * 60 * 1000; // after midnight, this long without the Mac: the sign sleeps till dawn
 static const int DAY = 230, NIGHT = 179;            // its own brightness: 90% by day, 70% by night
 
 static WiFiUDP udp;
@@ -97,6 +98,10 @@ static volatile int expectPiece = -1;
 static uint32_t sentAt = 0, breathUntil = 0, nextFrameAt = 0;
 static float framePace = 70;  // ms between frames
 static int missed = 0, silences = 0;
+
+// A cue from Pris (Show Control's "Q"): the next live picture's answer from the panel is logged.
+static uint32_t cueID = 0;
+static bool cueNext = false, cueArmed = false;  // told; its picture sent and awaiting the answer
 
 static volatile uint32_t notifies = 0, framesSent = 0, framesAnswered = 0;
 static char firstReply[64] = "";
@@ -265,6 +270,7 @@ static void sendPicture(const Picture& p) {
     if (p.start == lastStart) return;
     int last = 0;
     std::vector<Bytes> ps = parts(p, last);
+    if (cueNext && !resting) { cueNext = false; cueArmed = true; }
     expectPiece = last;
     answered = false;
     waiting = true;
@@ -289,6 +295,7 @@ static void pump() {
             waiting = false;
             missed = silences = 0;
             framePace = max(70.0f, framePace * 0.96f);
+            if (cueArmed && !resting) { say("cue %08x drawn", (unsigned)cueID); cueArmed = false; }
             breathUntil = now + 40;
         } else if (now - sentAt > 400) {
             waiting = false;
@@ -354,6 +361,7 @@ static void receive() {
         size_t m = n - 4;
         switch (buf[3]) {
         case 'S': live = picture(p, m); liveNew = true; break;         // a live picture
+        case 'Q': if (m >= 4) { cueID = be32(p); cueNext = true; cueArmed = false; } break;  // the next picture is a cue's
         case 'M': if (m >= 1) { setResting(p[0] == 0); if (!resting) lastStart.clear(); } break;  // 1 live, 0 rest
         case 'B': if (m >= 1) { macLevel = p[0]; if (!resting) brightnessWanted = macLevel; } break;
         case 'O': if (m >= 1) { heldOff = !p[0]; powerWanted = p[0] ? 1 : 0; } break;
@@ -406,7 +414,7 @@ static void lookOutside() {
     if (rest.started() && !rest.holds()) return;
     at = millis();
     bool ok = readWeather(fetch("http://api.open-meteo.com/v1/forecast?latitude=33.749&longitude=-84.388&timezone=America%2FNew_York"
-                                "&current=temperature_2m,weather_code&hourly=precipitation_probability&forecast_hours=24"
+                                "&current=temperature_2m,weather_code&hourly=precipitation_probability&forecast_hours=8"
                                 "&minutely_15=precipitation&forecast_minutely_15=12"
                                 "&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&temperature_unit=fahrenheit&forecast_days=2"), rest.weather);
     if (ok) {
@@ -415,6 +423,21 @@ static void lookOutside() {
     }
     wait = (ok ? 15 : 2) * 60000;
     say(ok ? "weather: %d degrees, code %d" : "no weather", rest.weather.temp, rest.weather.code);
+}
+
+// After midnight, 20 minutes without Show Control puts the sign to sleep until dawn (the sun 6
+// degrees under); Show Control coming back wakes it.
+static void nightSleep() {
+    static bool asleep = false;
+    time_t now = clockNow();
+    tm t;
+    bool night = now && localtime_r(&now, &t) && t.tm_hour < 12 && sunlight(now) == 0;
+    bool want = resting && night && millis() - heardAt >= SLEEP_MS;
+    if (want == asleep) return;
+    asleep = want;
+    say(want ? "night: the sign sleeps till dawn" : "the sign wakes");
+    if (want) powerWanted = 0;
+    else if (!heldOff) powerWanted = 1;
 }
 
 // Left alone for weeks: Wi-Fi asked again each minute it's down, and a fresh start when the panel
@@ -467,6 +490,7 @@ void loop() {
     if (!resting && millis() - heardAt > QUIET_MS) setResting(true);
     link();
     followSun();
+    nightSleep();
     lookOutside();
     lookAfter();
     pump();

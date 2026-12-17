@@ -94,11 +94,5 @@ let name = PanelShow.cells(Array("DENTIST").map { (String($0), PanelShow.white) 
 let grey = (0..<name.1).flatMap { x in (0..<H).map { y in name.0[(y * name.1 + x) * 3] >> 4 } }
 try! Data(LEDPanel.be16(name.1) + LEDPanel.lzss(stride(from: 0, to: grey.count, by: 2).map { grey[$0] << 4 | grey[$0 + 1] }))
     .write(to: URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent("title.ref"))
-// And a day: an hour's event gone by, two to come, rain from 8 in the evening.
-let cal = Calendar.current, noon = cal.date(from: at)!
-func today(_ h: Int, _ m: Int) -> Date { cal.date(bySettingHour: h, minute: m, second: 0, of: noon)! }
-let events = [(10, 0, 60), (15, 30, 90), (17, 0, 20)].map { NextEvent.Event(start: today($0.0, $0.1), minutes: $0.2, title: "") }
-try! Data(show.day(at: noon, events: events, wet: [20, 21, 22].map { today($0, 0) }).map(packed).flatMap { LEDPanel.be16($0.count) + $0 })
-    .write(to: URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent("day.ref"))
 print("\(sets.count) sets, \(n) pictures, \(count) words, \((out.count + blob.count) / 1024) KB; biggest picture \(sets.flatMap { $0 }.map { packed($0).count }.max()!) bytes")
 exit(0)
