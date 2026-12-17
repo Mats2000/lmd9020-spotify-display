@@ -327,6 +327,7 @@ func coverColours(_ image: CGImage) -> [RGB] {
 // The display's log lines, sent over Wi-Fi to whichever Mac drives its visualizer (on port 4212),
 // kept in ~/Library/Logs/Show Control/display.log (last 2 MB) for when a cover won't come.
 final class DisplayLog {
+    static var onLine: ((String) -> Void)?  // each line as it comes, on the listening thread
     init() { Thread { self.listen() }.start() }
 
     private func listen() {
@@ -350,7 +351,9 @@ final class DisplayLog {
         while true {
             let n = recv(sock, &buf, buf.count, 0)
             guard n > 0 else { continue }
-            let line = stamp.string(from: Date()) + "  " + String(decoding: buf[0..<n], as: UTF8.self)
+            let text = String(decoding: buf[0..<n], as: UTF8.self)
+            Self.onLine?(text)
+            let line = stamp.string(from: Date()) + "  " + text
             file.write(Data((line.hasSuffix("\n") ? line : line + "\n").utf8))
             if file.offsetInFile > 2_000_000 {  // start again rather than grow without end
                 file.truncateFile(atOffset: 0)

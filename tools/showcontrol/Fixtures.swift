@@ -83,6 +83,7 @@ enum VenueStore {
         var scenes: [ShowScene] = []
         var held: [String] = []  // lights someone else has
         var dmx: [DMXLight]? = nil  // the DMX lights set up by hand
+        var removed: [String]? = nil  // lights taken out by hand: left alone and not listed, even when they answer
     }
     private static var file: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Show Control")

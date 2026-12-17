@@ -118,7 +118,7 @@ final class TilesDesk {
     static let panelPair: [String: PanelShow.Content] = [
         "1113": .number, "Keys": .checker, "Lightning": .lightning, "Stars": .warp, "Sonar": .ripple, "Tunnel": .tunnel,
         "Radar": .sweep, "Snake": .elevator, "Pop": .rise, "Glitch": .neon, "Scanner": .bars, "Waves": .plasma,
-        "Rings": .drip, "Cubes": .helix, "Shards": .colours,
+        "Rings": .drip, "Cubes": .helix, "Shards": .lightning,
     ]
 
     // A projector cue, its panel pair with it; again, both let go.

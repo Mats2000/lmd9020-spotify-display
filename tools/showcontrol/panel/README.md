@@ -117,9 +117,7 @@ Loops row keep tempo and flash as the panel would, panel or no panel.
 Every loop plays in the window's Loops row in the song's colours, panel or no panel; a click
 puts it on the panel. Upright letters stack the text one letter above the next when the panel stands. Turn round
 turns everything half a turn. The song itself stays on the LMD-9020; the panel never shows it. With nothing playing for 20 s
-it rests on the day (today down the panel, midnight to midnight, a quarter of an hour a row: the
-sky, rain in its hours, events as blocks, a line for now, what's past dark), and between, by turns:
-the time and Atlanta's temperature; rain starting within two hours ("RAIN 40
+it rests, by turns: the time and Atlanta's temperature; rain starting within two hours ("RAIN 40
 MIN"); the next event within 16 hours, its time and how long till then, then its name; a meal that tilts back and forth (milk
 pouring 5-11, ramen with steam 11-4, two martinis clinking after); the date; the sky; the high
 and low; the chance of rain in the next 8 hours and when; the next sunrise or sunset; the moon

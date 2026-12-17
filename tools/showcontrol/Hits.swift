@@ -1,4 +1,4 @@
-// Hits: tuning the detector by eye. Each band's last 6 s: the model's confidence (the line), the
+// Sound: where the music comes from, how it lines up with the speakers, and tuning the detector by eye. Each band's last 6 s: the model's confidence (the line), the
 // threshold it must cross (magenta), and each hit it called (a mark; a bass note on the lows in
 // periwinkle); beside it the threshold, the shortest gap between hits and whether the band
 // counts at all. Changes apply at once and are kept (Drums.tuning).
@@ -19,14 +19,29 @@ struct HitsPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .lastTextBaseline) {
-                    PageHeader(title: "Hits")
+                PageHeader(title: "Sound").padding(.bottom, -18)
+                HStack(alignment: .top, spacing: 40) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        SectionLabel(text: "Listening to")
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), spacing: 8)], alignment: .leading, spacing: 8) {
+                            Chip(title: "Spotify on this Mac", chosen: show.soundInput == nil) { show.soundInput = nil }
+                            ForEach(show.soundInputs) { i in
+                                Chip(title: i.name, chosen: show.soundInput == i.id) { show.soundInput = i.id }
+                            }
+                        }
+                        .onAppear { show.refreshInputs() }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .card()
+                SentiaSlider(label: "In time with the speakers", low: .constant(-100), high: $show.trimMs, bounds: -100...400, range: false, unit: " ms")
+                    .card()
+                HStack {
+                    SectionLabel(text: "Hits")
                     Spacer()
                     Chip(title: "Back to the usual", chosen: false) { tuning = Drums.Tuning(); Drums.tuning = tuning }
                 }
-                .padding(.bottom, -18)
-                Text("What the detector hears, band by band, over the last 6 seconds. Raise a threshold or lengthen a gap where too much fires; switch a band off to leave it out.")
-                    .font(.soraLight(12)).foregroundColor(Sentia.ink2)
+                .padding(.top, 6)
                 ForEach(0..<3, id: \.self) { b in lane(b) }
             }
             .padding(.horizontal, 40)

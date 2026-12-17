@@ -705,7 +705,7 @@ final class PanelLive: ObservableObject {
 
 final class PanelShow: ObservableObject {
     enum Content: String, CaseIterable {
-        case title, neon, plasma, rise, number, drip, sweep, tunnel, fire, helix, warp, ripple, checker, elevator, lightning, colours, bars, text, off
+        case title, neon, plasma, rise, number, drip, sweep, tunnel, fire, helix, warp, ripple, checker, elevator, lightning, bars, text, off
     }
     static let once: Set<Content> = []  // play through once and hold the last frame
     static let loops: [Content] = [.neon, .plasma, .rise, .number, .elevator, .lightning, .drip, .sweep, .tunnel, .fire, .helix, .warp, .ripple, .checker]
@@ -830,16 +830,16 @@ final class PanelShow: ObservableObject {
         lines = panel.lastLines
         let s = panel.size
         if panel.viaBridge {
-            state = "Through the bridge at \(panel.bridge.address ?? "?") · \(panel.bridge.linked ? "panel linked" : "looking for the panel") · \(s.w) × \(s.h)"
+            state = "Through the bridge at \(panel.bridge.address ?? "?") · \(panel.bridge.linked ? "sign linked" : "looking for the sign") · \(s.w) × \(s.h)"
         } else if panel.connected {
             let f = panel.wanted.flatMap { panel.found[$0] }
             let kind = [LEDPanel.Colours.one: "one colour", .seven: "seven colours", .full: "full colour", .ux: "12-bit colour (UX)",
                         .clock: "clock"][f?.colours ?? .seven] ?? ""
             state = "\(f?.name ?? "Panel") · \(s.w) × \(s.h) · \(kind)"
         } else if panel.wanted != nil {
-            state = panel.bluetooth == "On" ? "Looking for the panel…" : "Bluetooth: \(panel.bluetooth)"
+            state = panel.bluetooth == "On" ? "Looking for the sign…" : "Bluetooth: \(panel.bluetooth)"
         } else {
-            state = "No panel yet"
+            state = "No sign yet"
         }
         objectWillChange.send()
         liveLoop()
@@ -866,6 +866,7 @@ final class PanelShow: ObservableObject {
             return
         }
         if shuffle && !playing && !idle && Date().timeIntervalSince(shuffledAt) > 180 { reshuffle() }
+        if cue != nil { return panel.keepBridge() }  // Pris has it
         panel.keepBridge()
         if idle || panel.viaBridge { calendar.want() }
         if panel.viaBridge && Date().timeIntervalSince(eventsSent) > 300 { sendEvents() }
@@ -876,8 +877,7 @@ final class PanelShow: ObservableObject {
             var start = 0.0, i = 0
             while i < pages.count - 1 && at >= start + lengths[i] { start += lengths[i]; i += 1 }
             let minute = Calendar.current.component(.minute, from: Date())
-            let quarter = pages[i] == .day ? "\(minute / 15)" : ""
-            let key = "\(pages[i])\(quarter)\([.clock, .soon, .next].contains(pages[i]) ? "\(minute)" : "")"
+            let key = "\(pages[i])\([.clock, .soon, .next].contains(pages[i]) ? "\(minute)" : "")"
             if idleLoop != nil || key != pageKey {
                 (idleLoop, idlePage, pageKey) = (nil, pages[i], key)
                 draw()
@@ -925,6 +925,9 @@ final class PanelShow: ObservableObject {
         return upright && standing ? Self.cells(Array(s).map { (String($0), ink) }, rows: h) : Self.line(s, rows: h, ink: ink)
     }
     @Published private(set) var idlePage = IdlePage.clock
+    @Published private(set) var cue: [[UInt8]]?  // Pris's frames while she's on
+    private var cueStarted = false, cueSent = false, cueID: UInt32 = 0, cueEnd: DispatchWorkItem?
+    var onCueFrame: (() -> Void)?
     @Published private(set) var idleLoop: Content?  // the loop taking its turn while nothing plays
     // What's going to the panel: the show, or while idle its loop (nil: a weather page).
     var onPanel: Content? { idle ? idleLoop : showing }
@@ -970,7 +973,7 @@ final class PanelShow: ObservableObject {
     // The streamed loop: the next frame the moment the last has landed and its time has come
     // (the tempo's pace; a scroll a steady crawl), timed to the frame, not to the 20 Hz tick.
     private func pushStream() {
-        guard !stream.isEmpty, panel.connected, panel.idle, streamAt < stream.count, showing != .bars || idle else { return }
+        guard !stream.isEmpty, panel.connected, panel.idle, streamAt < stream.count, showing != .bars || idle || cue != nil else { return }
         let wait = streamNext.timeIntervalSinceNow
         if wait > 0.002 {
             streamTimer?.cancel()
@@ -993,6 +996,11 @@ final class PanelShow: ObservableObject {
             }
             streamNext = Date().addingTimeInterval(max(panel.framePace, 1.0 / 14))
             return
+        }
+        if cue != nil && !cueSent {  // Pris's first frame: the board is told which cue, and says when the sign has it
+            cueSent = true
+            panel.bridge.send("Q", LEDPanel.be32(Int(cueID)))
+            onCueFrame?()
         }
         panel.picture(stream[streamAt], width: panel.size.w, quick: true)
         streamNext = Date().addingTimeInterval(max(panel.framePace, streamScroll ? 0.07 + 0.05 * (1 - pace) : 1 / (6 + 24 * pace)))
@@ -1027,12 +1035,12 @@ final class PanelShow: ObservableObject {
         if blackout, Date().timeIntervalSince(blackSaid) > 2 { blackSaid = Date(); panel.power(false) }
         let dt = 0.05, r = reading?() ?? Analyzer.Reading(), music = r.playing && !idle
         let inverted = flash && !blackout && !panel.ux  // a UX panel has no invert: Flash is full brightness
-        let k = music ? Double(kickDepth) / 100 : 0
+        let k = music && cue == nil ? Double(kickDepth) / 100 : 0
         if Date().timeIntervalSince(sunAt) > 10 { (sun, sunAt) = (Sun.light(), Date()) }
         var level = top * (1 - k * (1 - kickHit))
         kickHit *= exp(-dt / 0.11)
         if flash && !blackout { level = 255 }
-        let radio = showing == .bars && !idle ? radioFrame(r, music: music, dt: dt) : nil
+        let radio = showing == .bars && !idle && cue == nil ? radioFrame(r, music: music, dt: dt) : nil
 
         if panel.connected {
             let v = Int(level.rounded())
@@ -1172,6 +1180,19 @@ final class PanelShow: ObservableObject {
     private func draw() {
         Self.smooth = panel.ux
         let (w, h) = panel.size
+        if let c = cue {  // Pris's frames, once, a still at a time; nothing else until they're done
+            guard !cueStarted else { return }
+            cueStarted = true
+            let frames = flipped ? c.map { Self.turned($0, w: w, h: h) } : c
+            shown = c.compactMap { Self.view($0, w: w, h: h, standing: standing, length: w) }
+            (scroll, hold) = (nil, nil)
+            live.restart()
+            stream = []
+            guard panel.connected else { return }
+            (stream, streamAt, streamOnce, streamScroll, streamNext) = (frames, 0, true, true, .distantPast)
+            panel.mode(.still)
+            return refresh()
+        }
         var (frames, width, mode) = make(onPanel)
         shown = frames.compactMap { Self.view($0, w: width, h: h, standing: standing, length: w) }
         scroll = mode == .left ? Self.view(frames[0], w: width, h: h, standing: standing, length: width) : nil
@@ -1220,7 +1241,6 @@ final class PanelShow: ObservableObject {
         }
         switch c {
         case .off, .bars: return ([[UInt8](repeating: 0, count: w * h * 3)], w, .still)
-        case .colours: return ([Self.bands(palette.isEmpty ? [RGB(255, 0, 255), RGB(148, 171, 249)] : palette, w: w, h: h)], w, .still)
         case .title, .text:
             let words = c == .text ? text : (title.isEmpty ? "SENTIA" : artist.isEmpty ? title : "\(title) · \(artist)")
             let one = ink.first ?? RGB(255, 0, 255)
@@ -1264,23 +1284,6 @@ final class PanelShow: ObservableObject {
     static func pure(_ c: RGB) -> RGB {
         let m = max(c.level, 1)
         return RGB(Int(c.r) * 2 >= m ? 255 : 0, Int(c.g) * 2 >= m ? 255 : 0, Int(c.b) * 2 >= m ? 255 : 0)
-    }
-
-    // The colours in solid bands along the length, each the nearest of the panel's seven,
-    // dithered one into the next only where they meet.
-    static func bands(_ c: [RGB], w: Int, h: Int) -> [UInt8] {
-        let bayer: [Double] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map { ($0 + 0.5) / 16 }
-        let pc = smooth ? c : c.map(pure)
-        var out = [UInt8](repeating: 0, count: w * h * 3)
-        for x in 0..<w {
-            let t = Double(x) / Double(max(w - 1, 1)) * Double(max(pc.count - 1, 1))
-            let i0 = min(Int(t), pc.count - 1), f = max(0, min(1, (t - Double(i0) - 0.3) / 0.4))
-            for y in 0..<h {
-                let px = smooth ? RGB.mix(pc[i0], pc[min(i0 + 1, pc.count - 1)], f) : f > bayer[(y % 4) * 4 + x % 4] ? pc[min(i0 + 1, pc.count - 1)] : pc[i0], i = (y * w + x) * 3
-                (out[i], out[i + 1], out[i + 2]) = (px.r, px.g, px.b)
-            }
-        }
-        return out
     }
 
     // Words along the panel: smooth-edged on a panel with colour depth, else a pixel at a time
@@ -1351,8 +1354,8 @@ final class PanelShow: ObservableObject {
 
     // A long picture as frames of the panel's width, entering at its far end and running off
     // its first column, a few columns a frame (at most 240 frames).
-    static func marquee(_ p: [UInt8], width: Int, w: Int, h: Int) -> [[UInt8]] {
-        let run = width + w, step = max(2, (run + 239) / 240)
+    static func marquee(_ p: [UInt8], width: Int, w: Int, h: Int, step most: Int = 2) -> [[UInt8]] {
+        let run = width + w, step = max(most, (run + 239) / 240)
         return stride(from: 0, to: run, by: step).map { at in
             var out = [UInt8](repeating: 0, count: w * h * 3)
             for x in 0..<w {
@@ -1554,28 +1557,97 @@ extension PanelShow {
         }
     }
 
+    // MARK: Pris
+
+    // Her head, a word up the sign (still if it fits, else running), and a line if there is one:
+    // played once, a still at a time, then the lane as it is by then.
+    func pris(_ c: PrisCue) -> TimeInterval {
+        let frames = prisFrames(c)
+        (cue, cueStarted, cueSent, cueID) = (frames, false, false, Pris.hash(c.id))
+        let seconds = Double(frames.count) * max(panel.framePace, cuePace) + 0.4  // as prisFrames counted them
+        cueEnd?.cancel()
+        let end = DispatchWorkItem { [weak self] in self?.endPris() }
+        cueEnd = end
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: end)
+        redraw()
+        return seconds
+    }
+
+    func endPris() {
+        cueEnd?.cancel()
+        cueEnd = nil
+        guard cue != nil else { return }
+        (cue, cueStarted) = (nil, false)
+        redraw()
+    }
+
+    private var cuePace: Double { 0.07 + 0.05 * (1 - pace) }  // as pushStream paces a scroll
+
+    // Her head, then the headline (or its LED: line) running up the sign, then the SCROLL: line.
+    func prisFrames(_ c: PrisCue) -> [[UInt8]] {
+        Self.smooth = panel.ux
+        let (w, h) = panel.size, step = max(panel.framePace, cuePace)
+        var pass: [[UInt8]] = []
+        let hold = { (f: [UInt8], s: Double) in pass += Array(repeating: f, count: max(1, Int(s / step))) }
+        hold(prisHead(), 2)
+        let (p, pw) = words((c.led.isEmpty ? c.headline : c.led).uppercased(), ink: Self.white)
+        pass += Self.marquee(p, width: pw, w: w, h: h, step: 4)
+        if !c.scroll.isEmpty {
+            let (s, sw) = words(c.scroll.uppercased(), ink: Self.cyan)
+            pass += Self.marquee(s, width: sw, w: w, h: h, step: 4)
+        }
+        // Round again until her time is up, ending on a whole pass where it can.
+        let most = Int(Pris.showFor / step)
+        var out = pass
+        while out.count + pass.count <= most { out += pass }
+        return Array(out.prefix(most))
+    }
+
+    // The head, from tools/make_pris.py (pris/led-head.png), in the middle of the sign as it stands.
+    private func prisHead() -> [UInt8] {
+        guard let (px, hw, hh) = Self.prisHeadImage else { return [UInt8](repeating: 0, count: panel.size.w * panel.size.h * 3) }
+        let (sw, sh) = stand, x0 = (sw - hw) / 2, y0 = (sh - hh) / 2
+        return scene { lx, ly, _, _ in
+            let x = lx - x0, y = ly - y0
+            guard x >= 0, x < hw, y >= 0, y < hh else { return .black }
+            let i = (y * hw + x) * 4
+            return RGB(Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
+        }
+    }
+
+    static let prisHeadImage: ([UInt8], Int, Int)? = {
+        guard let url = Bundle.main.url(forResource: "led-head", withExtension: "png", subdirectory: "pris") ?? URL(string: ProcessInfo.processInfo.environment["PRIS_HEAD"] ?? ""),
+              let cg = NSImage(contentsOf: url)?.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let (w, h) = (cg.width, cg.height)
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { b in  // on black, as the sign shows it: premultiplied is the colour
+            CGContext(data: b.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return (px, w, h)
+    }()
+
     // MARK: Resting pages
 
-    enum IdlePage: String { case day, clock, soon, next, meal, date, sky, highLow, rain, sun, moon, air, last, event, countdown }
+    enum IdlePage: String { case clock, soon, next, meal, date, sky, highLow, rain, sun, moon, air, last, event, countdown }
 
-    // The pages there's something for, in turn: the day between every few. Rain on its way and an
-    // event within the hour come round twice.
+    // The pages there's something for, in turn. Rain on its way and an event within the hour come
+    // round twice.
     func idlePages(at now: Date = Date()) -> [IdlePage] {
         let event = calendar.next(at: now), rain = rainIn(at: now) != nil
-        var out: [IdlePage] = [.day, .clock] + (rain ? [.soon] : []) + (event != nil ? [.next, .event] : []) + [.day, .meal, .date, .sky, .highLow, .day]
+        var out: [IdlePage] = [.clock] + (rain ? [.soon] : []) + (event != nil ? [.next, .event] : []) + [.meal, .date, .sky, .highLow]
         if rain { out.append(.soon) }
         if let event, event.start.timeIntervalSince(now) <= 3600 { out.append(.next) }
         if weather != nil { out += [.rain, .sun] }
         out.append(.moon)
         if weather?.aqi != nil { out.append(.air) }
         if let c = countdownDate, c > Date().addingTimeInterval(-86_400) { out.append(.countdown) }
-        return out + [.day]
+        return out
     }
 
     // Seconds a page stays: a line that runs along as long as it takes to pass.
     func idleLength(_ p: IdlePage) -> Double { idleLength(p, at: Date()) }
     func idleLength(_ p: IdlePage, at now: Date) -> Double {
-        if p == .day { return 40 }
         if p == .meal { return 15 }
         guard let line = idleLine(p, at: now) else { return 10 }
         let width = words(line, ink: Self.white).1
@@ -1595,46 +1667,6 @@ extension PanelShow {
         }
     }
 
-    // The whole of today along the panel, midnight to midnight, a quarter of an hour a row: the sky
-    // by the sun's height, rain falling through its hours, events as blocks, a line for now and
-    // what's behind it dark. The bridge draws the same in rest.h; rest/test.cpp compares them.
-    func day(at now: Date, events: [NextEvent.Event], wet: [Date]) -> [[UInt8]] {
-        typealias Level = (Double, Double, Double)  // of the panel's 16 shades
-        let mix = { (a: Level, b: Level, t: Double) -> Level in (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t) }
-        let night: Level = (0, 0, 2), purple: Level = (6, 2, 11), pink: Level = (15, 4, 11), blue: Level = (8, 10, 15), white: Level = (15, 15, 15)
-        let cal = Calendar.current, midnight = cal.startOfDay(for: now)
-        let row = { (d: Date) -> Int in
-            let c = cal.dateComponents([.hour, .minute], from: d)
-            return d < midnight ? 0 : cal.isDate(d, inSameDayAs: now) ? (c.hour ?? 0) * 4 + (c.minute ?? 0) / 15 : 96
-        }
-        let drops = [0, 8, 3, 10, 1, 6, 12, 4, 9, 2, 7, 11, 5, 0, 8, 3]  // where each column's drops are
-        let line = row(now), hours = Set(wet.filter { cal.isDate($0, inSameDayAs: now) }.map { cal.component(.hour, from: $0) })
-        let sky = (0..<96).map { r -> Level in
-            let up = Sun.up(cal.date(bySettingHour: r / 4, minute: r % 4 * 15, second: 0, of: now) ?? now)
-            let c = up < -12 ? night : up < -3 ? mix(night, purple, (up + 12) / 9) : up < 3 ? mix(purple, pink, (up + 3) / 6) : up < 14 ? mix(pink, blue, (up - 3) / 11) : blue
-            return mix((0, 0, 0), c, r < line ? 0.2 : 0.75)
-        }
-        let blocks = events.compactMap { e -> (Int, Int)? in
-            let from = row(e.start), to = row(e.end)
-            guard from < 96, e.end > midnight else { return nil }
-            return (from, to - from > 2 ? to - 1 : from + 2)  // a row's gap before the next
-        }
-        return (0..<26).map { f in
-            let glow = 0.35 + 0.25 * sin(Double(f) / 26 * 2 * .pi)
-            return scene { lx, _, x, y in
-                let across = standing ? lx : y
-                var c = sky[x]
-                if x >= line, hours.contains(x / 4), (x + 26 - f + drops[across % 16]) % 13 < 2 { c = (3, 13, 15) }
-                if across > 2, across < 13, blocks.contains(where: { x >= $0.0 && x < $0.1 }) {
-                    c = mix((0, 0, 0), across == 3 || across == 12 ? (15, 0, 15) : white, x < line ? 0.25 : 1)
-                }
-                if x == line { c = white } else if abs(x - line) == 1 { c = mix(c, white, glow) }
-                let shade = { (v: Double) -> Int in let n = Int(v.rounded()); return n == 0 ? 0 : 40 + 14 * n }
-                return RGB(shade(c.0), shade(c.1), shade(c.2))
-            }
-        }
-    }
-
     // Minutes till rain starts, to the nearest 5, when that's within two hours.
     func rainIn(at now: Date) -> Int? {
         guard let s = weather?.rainStart?.timeIntervalSince(now), s > 0, s <= 7200 else { return nil }
@@ -1650,7 +1682,6 @@ extension PanelShow {
         let wx = weather
         if let line = idleLine(page, at: now) { return [words(line.uppercased(), ink: Self.cyan).0] }
         if page == .meal { return meal(c.hour ?? 12) }
-        if page == .day { return day(at: now, events: calendar.events, wet: wx?.wet ?? []) }
         // Upright words and drawings, top to bottom.
         var rows: [Poster.Row] = []
         switch page {
@@ -2003,7 +2034,7 @@ final class NextEvent {
         guard ok else { events = []; return }
         let now = Date(), end = now.addingTimeInterval(2 * 86_400)
         events = store.events(matching: store.predicateForEvents(withStart: Calendar.current.startOfDay(for: now), end: end, calendars: nil))
-            .filter { !$0.isAllDay }.sorted { $0.startDate < $1.startDate }
+            .filter { !$0.isAllDay && $0.calendar.title != Pris.calendarName }.sorted { $0.startDate < $1.startDate }
             .map { Event(start: $0.startDate, minutes: max(1, Int($0.endDate.timeIntervalSince($0.startDate) / 60)), title: String(($0.title ?? "").uppercased().prefix(24))) }
     }
 }
@@ -2034,7 +2065,6 @@ final class Weather {
     struct Now: Equatable {
         var temp: Int, code: Int, high: Int, low: Int
         var rain = 0, rainAt: Date?  // the highest chance (%) in the next hours, and when
-        var wet: [Date] = []  // the hours of the coming day when rain is likelier than not
         var rainStart: Date?  // when a dry spell ends in the next three hours
         var sunrise: [Date] = [], sunset: [Date] = []  // today's and tomorrow's
         var aqi: Int?, uv: Double?
@@ -2047,7 +2077,7 @@ final class Weather {
         guard Date().timeIntervalSince(askedAt) > 900 else { return }
         askedAt = Date()
         let url = URL(string: "https://api.open-meteo.com/v1/forecast?\(Self.place)&current=temperature_2m,weather_code"
-                      + "&hourly=precipitation_probability&forecast_hours=24&minutely_15=precipitation&forecast_minutely_15=12&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
+                      + "&hourly=precipitation_probability&forecast_hours=8&minutely_15=precipitation&forecast_minutely_15=12&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset"
                       + "&temperature_unit=fahrenheit&forecast_days=2")!
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data, let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -2062,8 +2092,7 @@ final class Weather {
             local.dateFormat = "yyyy-MM-dd'T'HH:mm"
             local.timeZone = TimeZone(identifier: "America/New_York")
             if let h = j["hourly"] as? [String: Any], let times = h["time"] as? [String], let chance = h["precipitation_probability"] as? [Int],
-               let top = chance.indices.prefix(8).max(by: { chance[$0] < chance[$1] }), times.count == chance.count {
-                now.wet = chance.indices.filter { chance[$0] >= 50 }.compactMap { local.date(from: times[$0]) }
+               let top = chance.indices.max(by: { chance[$0] < chance[$1] }), times.count == chance.count {
                 now.rain = chance[top]
                 now.rainAt = local.date(from: times[top])
             }

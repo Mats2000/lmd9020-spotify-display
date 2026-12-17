@@ -1,7 +1,7 @@
-// Live: the one page to run a show from, laid out like a festival desk. The music across the top;
-// the desk (master, Blackout, Freeze, House lights) and the autopilot; a lane per output, each
-// following the autopilot or pinned to a look of its own; scenes as pads that fire on the beat;
-// the hold keys. Settings holds what's set once and left.
+// Show: what you play with during a set. The music across the top; the keys (Freeze, Impacts,
+// Flash, Strobe) and the autopilot's look; a lane per output, each following the autopilot or
+// pinned to a look of its own; scenes as pads that fire on the beat. The master, Blackout, House
+// lights and the autopilot's mood are on Now.
 
 import SwiftUI
 
@@ -13,45 +13,17 @@ struct LivePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .lastTextBaseline) {
-                    PageHeader(title: "Live")
-                    Spacer()
-                    outputs
-                }
-                .padding(.bottom, -18)
+                PageHeader(title: "Show").padding(.bottom, -18)
                 music
                 HStack(alignment: .top, spacing: 22) {
                     desk.frame(width: 250)
                     autopilot.frame(maxWidth: .infinity)
                 }
                 lanes
-                HStack(alignment: .top, spacing: 22) {
-                    scenes.frame(maxWidth: .infinity)
-                    hold.frame(width: 250)
-                }
+                scenes
             }
             .padding(.horizontal, 40)
             .padding(.bottom, 40)
-        }
-    }
-
-    // MARK: Outputs: what's connected and following the show
-
-    private var outputs: some View {
-        HStack(spacing: 18) {
-            status("Display", show.displayHeard)
-            ForEach(show.fixtures.filter { $0.kind != .dmx }) { f in status(f.kind == .govee ? "Lamp" : "Bulb", f.settings.on && !f.held && show.lampsOn, note: f.held ? "Alexa" : nil) }
-            if !show.dmxLights.isEmpty { status("DMX", show.dmxPort != nil && show.lampsOn, note: show.dmxPort == nil ? "unplugged" : nil) }
-            if show.panel.panel.wanted != nil { status("Panel", show.panel.connected) }
-            if show.tilesName != nil { status("TILES", show.tiles.on) }
-            if show.launchkeyName != nil { status("Launchkey", show.launchkeyOn) }
-        }
-    }
-
-    private func status(_ name: String, _ on: Bool, note: String? = nil) -> some View {
-        HStack(spacing: 6) {
-            Circle().fill(on ? Sentia.periwinkle : Sentia.line).frame(width: 7, height: 7)
-            Text(note.map { "\(name) · \($0)" } ?? name).font(.sora(12)).foregroundColor(on ? Sentia.inkLight : Sentia.ink2)
         }
     }
 
@@ -59,11 +31,6 @@ struct LivePage: View {
 
     private var music: some View {
         HStack(spacing: 28) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(show.title.isEmpty ? "Nothing playing" : show.title).font(.sora(15)).lineLimit(1)
-                Text(show.artist.isEmpty ? show.status : show.artist).font(.soraLight(12)).foregroundColor(Sentia.ink2).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
             readout("BPM", show.timing.period > 0.25 ? "\(Int((60 / show.timing.period).rounded()))" : "–")
             readout("Moment", show.timing.playing ? show.autoTier.rawValue.capitalized : "Paused")
             VStack(alignment: .leading, spacing: 8) {
@@ -82,8 +49,7 @@ struct LivePage: View {
                 KickLamp(label: "Highs", count: show.highHits)
             }
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+        .card()
     }
 
     private func readout(_ label: String, _ value: String) -> some View {
@@ -94,92 +60,32 @@ struct LivePage: View {
         .frame(width: 84, alignment: .leading)
     }
 
-    // MARK: The desk
+    // MARK: The keys
 
     private var desk: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            SectionLabel(text: "Desk")
-            SentiaSlider(label: "Master", low: .constant(0), high: $show.master, bounds: 0...100, range: false, unit: "%")
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel(text: "Keys")
             HStack(spacing: 10) {
-                DeskButton(title: "Blackout", lit: show.blackout) { show.blackout.toggle() }
                 DeskButton(title: show.freeze ? "Frozen" : "Freeze", lit: show.freeze) { show.freeze.toggle() }
                     .opacity(show.autopilot == nil ? 0.45 : 1)
                     .disabled(show.autopilot == nil)
-            }
-            HStack(spacing: 10) {
-                DeskButton(title: "House lights", lit: show.house) { show.house.toggle() }
                 DeskButton(title: "Impacts", lit: show.impacts) { show.impacts.toggle() }
             }
-            Text("Blackout: everything dark, the screens too. Freeze holds the autopilot's look. House lights: every light warm white at the master, music or not. Impacts: lightning on a sudden hit after a quiet stretch.")
-                .font(.soraLight(11)).foregroundColor(Sentia.ink2)
+            HStack(spacing: 10) {
+                DeskButton(title: "Flash", lit: show.flash, momentary: { show.flash = $0 })
+                DeskButton(title: "Strobe", lit: show.strobe, momentary: { show.strobe = $0 })
+            }
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+        .card()
     }
 
-    // MARK: The autopilot
-
-    private static let styles: [(Autopilot.Style?, String)] = [(nil, "Off"), (.club, "Club"), (.lounge, "Lounge"), (.rave, "Rave"), (.dubstep, "Dubstep")]
+    // MARK: The autopilot's look (its mood and colours are on Now)
 
     private var autopilot: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SectionLabel(text: "Autopilot")
-            HStack(spacing: 0) {
-                ForEach(Self.styles, id: \.1) { s in
-                    Button { show.autopilot = s.0 } label: {
-                        Text(s.1).font(.sora(13))
-                            .frame(maxWidth: .infinity).frame(height: 36)
-                            .background(show.autopilot == s.0 ? Sentia.panel : Color.clear)
-                            .foregroundColor(show.autopilot == s.0 ? Sentia.inkLight : Sentia.ink2)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    if s.1 != Self.styles.last?.1 { Rectangle().fill(Sentia.line).frame(width: 1, height: 36) }
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Sentia.line, lineWidth: 1))
-
-            if let style = show.autopilot {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(show.liveRecipe?.name ?? "Waiting for the music").font(.exo(22))
-                        if let r = show.liveRecipe {
-                            Text("\(r.movement.rawValue.capitalized) · bulb \(r.bulb.rawValue) · \(r.display)\(show.tiles.on ? " · TILES \(r.tiles)" : "")")
-                                .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Chip(title: "Next look", chosen: false) { show.pilot.next() }
-                }
-                HStack(spacing: 8) {
-                    ForEach(Autopilot.Palette.allCases, id: \.self) { p in
-                        Chip(title: p.name, chosen: show.palette == p) { show.palette = show.palette == p ? nil : p }
-                    }
-                    Swatches(colours: Binding(get: { [show.paletteColour] }, set: { show.paletteColour = $0[0] }), fixed: true)
-                }
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 22), GridItem(.flexible())], alignment: .leading, spacing: 18) {
-                    ForEach(Array((Autopilot.macroNames[style] ?? []).enumerated()), id: \.offset) { i, m in
-                        SentiaSlider(label: m.0, low: .constant(0), high: macro(style, i), bounds: 0...100, range: false)
-                            .help(m.1)
-                    }
-                }
-            } else {
-                Text("Off: every light, the display and TILES as you set them. Pick a style to hand the room over.")
-                    .font(.soraLight(12)).foregroundColor(Sentia.ink2)
-            }
+            AutopilotLook(show: show, label: show.autopilot.map { "Autopilot · \($0.rawValue.capitalized)" } ?? "Autopilot")
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
-    }
-
-    private func macro(_ s: Autopilot.Style, _ i: Int) -> Binding<Int> {
-        Binding(get: { show.macros[s.rawValue]?[i] ?? 50 },
-                set: { v in
-                    var four = show.macros[s.rawValue] ?? [50, 50, 50, 50]
-                    four[i] = v
-                    show.macros[s.rawValue] = four
-                })
+        .card()
     }
 
     // MARK: Lanes
@@ -188,8 +94,6 @@ struct LivePage: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 SectionLabel(text: "Lanes")
-                Text("Click a lane to pin a look of its own over the autopilot; the rest keep following it.")
-                    .font(.soraLight(11)).foregroundColor(Sentia.ink2)
                 Spacer()
                 if !show.pins.isEmpty { Chip(title: "Release all lanes", chosen: false) { show.pins = [:] } }
             }
@@ -199,8 +103,7 @@ struct LivePage: View {
                 }
             }
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+        .card()
     }
 
     // MARK: Scenes as pads
@@ -234,12 +137,8 @@ struct LivePage: View {
                     .padding(.horizontal, 10).frame(height: 32)
                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.periwinkle, lineWidth: 1))
             }
-            Text(show.scenes.isEmpty ? "+ saves the lanes pinned now as a scene; firing it pins them again, on the beat you pick."
-                 : "Click to fire (a waiting pad blinks until its beat); right-click to delete. + saves the lanes pinned now.")
-                .font(.soraLight(11)).foregroundColor(Sentia.ink2)
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+        .card()
     }
 
     private func save() {
@@ -247,21 +146,46 @@ struct LivePage: View {
         sceneName = ""
         naming = false
     }
+}
 
-    // MARK: Hold keys
-
-    private var hold: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Hold")
-            HStack(spacing: 10) {
-                DeskButton(title: "Flash", lit: show.flash, momentary: { show.flash = $0 })
-                DeskButton(title: "Strobe", lit: show.strobe, momentary: { show.strobe = $0 })
+// The autopilot's look now (with Next look), its colours and its four sliders: on Show and on Now.
+struct AutopilotLook: View {
+    @ObservedObject var show: Show
+    var label = ""
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !label.isEmpty { SectionLabel(text: label) }
+                    Text(show.autopilot == nil ? "Off" : show.liveRecipe?.name ?? "Waiting for the music").font(.exo(22))
+                }
+                Spacer()
+                if show.autopilot != nil { Chip(title: "Next look", chosen: false) { show.pilot.next() } }
             }
-            Text("Flash: everything white while held. Strobe: every light white on each beat, dark between.")
-                .font(.soraLight(11)).foregroundColor(Sentia.ink2)
+            if let style = show.autopilot {
+                HStack(spacing: 8) {
+                    ForEach(Autopilot.Palette.allCases, id: \.self) { p in
+                        Chip(title: p.name, chosen: show.palette == p) { show.palette = show.palette == p ? nil : p }
+                    }
+                    Swatches(colours: Binding(get: { [show.paletteColour] }, set: { show.paletteColour = $0[0] }), fixed: true)
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 22), GridItem(.flexible())], alignment: .leading, spacing: 18) {
+                    ForEach(Array((Autopilot.macroNames[style] ?? []).enumerated()), id: \.offset) { i, m in
+                        SentiaSlider(label: m.0, low: .constant(0), high: macro(style, i), bounds: 0...100, range: false)
+                            .help(m.1)
+                    }
+                }
+            }
         }
-        .padding(18)
-        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Sentia.line, lineWidth: 1))
+    }
+
+    private func macro(_ s: Autopilot.Style, _ i: Int) -> Binding<Int> {
+        Binding(get: { show.macros[s.rawValue]?[i] ?? 50 },
+                set: { v in
+                    var four = show.macros[s.rawValue] ?? [50, 50, 50, 50]
+                    four[i] = v
+                    show.macros[s.rawValue] = four
+                })
     }
 }
 
@@ -376,6 +300,8 @@ struct KickLamp: View {
 // MARK: - Settings
 
 // What's set once and left: the phone remote and its password, timing, start at login.
+// Setup: what's set once and left. Sound, the phone remote and Pris; the devices' own pages
+// (TILES, the hit detector); timing and the rest under Advanced.
 struct SettingsPage: View {
     @ObservedObject var show: Show
     @State private var password = ""
@@ -383,53 +309,33 @@ struct SettingsPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageHeader(title: "Settings")
-                HStack(alignment: .top, spacing: 56) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        SectionLabel(text: "Phone remote").padding(.bottom, 6)
-                        SentiaToggle(title: show.webOn ? "On the web" : "Off the web (home Wi-Fi only)", on: $show.webOn)
-                            .padding(.bottom, 8)
-                        Text(show.publicAddress ?? "Not on the web yet").font(.sora(13)).textSelection(.enabled)
-                        Text("At home also \(show.webAddress ?? "—")").font(.soraLight(12)).foregroundColor(Sentia.ink2).textSelection(.enabled)
-                        Text(show.hasPassword ? "Phones sign in with the password set here." : "Set a password before a phone can sign in.")
-                            .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).padding(.top, 10)
-                        SecureField(show.hasPassword ? "New password" : "Password (4 characters or more)", text: $password)
-                            .textFieldStyle(.plain).font(.sora(13))
-                            .padding(.horizontal, 10).frame(height: 32)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
-                            .padding(.top, 8)
-                        HStack(spacing: 8) {
-                            Chip(title: "Set password", chosen: false) { if show.setPassword(password) { password = "" } }
-                            Chip(title: "Sign out every phone", chosen: false) { show.signOutPhones() }
-                        }
-                        .padding(.top, 8)
-                    }
-                    .frame(width: 340, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 22) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            SectionLabel(text: "Listening to").padding(.bottom, 6)
-                            ListRow(title: "Spotify on this Mac", chosen: show.soundInput == nil) { show.soundInput = nil }
-                            ForEach(show.soundInputs) { i in
-                                ListRow(title: i.name, chosen: show.soundInput == i.id) { show.soundInput = i.id }
+                PageHeader(title: "Setup")
+                HStack(alignment: .top, spacing: 48) {
+                    VStack(alignment: .leading, spacing: 34) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            SectionLabel(text: "Phone remote")
+                            SentiaToggle(title: "Reach it from anywhere", on: $show.webOn)
+                            Text(show.webOn ? show.publicAddress ?? "Not on the web yet" : "Home Wi-Fi: \(show.webAddress ?? "—")")
+                                .font(.sora(12.5)).foregroundColor(Sentia.ink2).textSelection(.enabled)
+                            SecureField(show.hasPassword ? "New password" : "Password (4 characters or more)", text: $password)
+                                .textFieldStyle(.plain).font(.sora(13))
+                                .padding(.horizontal, 10).frame(height: 32)
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+                            HStack(spacing: 8) {
+                                Chip(title: "Set password", chosen: false) { if show.setPassword(password) { password = "" } }
+                                Chip(title: "Sign out every phone", chosen: false) { show.signOutPhones() }
                             }
-                            Text("A sound card's input (a mixer, a turntable) is already in the room, so nothing waits for the speakers.")
-                                .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 4)
                         }
-                        .onAppear { show.refreshInputs() }
-                        VStack(alignment: .leading, spacing: 10) {
-                            SectionLabel(text: "Timing")
-                            SentiaSlider(label: "In time with the speakers", low: .constant(-100), high: $show.trimMs,
-                                         bounds: -100...400, range: false, unit: " ms")
-                            Text(timingText).font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 14) {
+                            SectionLabel(text: "Advanced")
                             SentiaToggle(title: "Every output together", on: Binding(get: { Sync.together }, set: { Sync.together = $0; Sync.settle() }))
-                            Text(togetherText).font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+                                .help(togetherText)
+                            SentiaToggle(title: "A dim glow when the music stops", on: Binding(get: { show.rig.idleGlow }, set: { show.rig.idleGlow = $0 }))
+                            SentiaToggle(title: "Open at login", on: Binding(get: { show.openAtLogin }, set: { show.setOpenAtLogin($0) }))
+                            OSCSettings(osc: show.osc).padding(.top, 8)
                         }
-                        OSCSettings(osc: show.osc)
-                        SentiaToggle(title: "A dim glow when the music stops", on: Binding(get: { show.rig.idleGlow }, set: { show.rig.idleGlow = $0 }))
-                        SentiaToggle(title: "Open at login", on: Binding(get: { show.openAtLogin }, set: { show.setOpenAtLogin($0) }))
                     }
-                    .frame(width: 420, alignment: .leading)
+                    .frame(width: 400, alignment: .leading)
                 }
                 .padding(.bottom, 40)
             }
@@ -460,6 +366,56 @@ struct SettingsPage: View {
     }
 }
 
+// Pris's own page.
+struct PrisPage: View {
+    @ObservedObject var show: Show
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                PageHeader(title: "Pris")
+                PrisSettings(pris: show.pris).frame(width: 420, alignment: .leading)
+            }
+            .padding(.horizontal, 40).padding(.bottom, 40)
+        }
+    }
+}
+
+// Pris on the LMD-9020 and the LED sign: off until switched on; what holds her back; a test.
+struct PrisSettings: View {
+    @ObservedObject var pris: Pris
+    @State private var address = ""
+    @State private var refused = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SentiaToggle(title: "Pris can pop in", on: $pris.on)
+            SentiaToggle(title: "Guests over: hold her cues", on: $pris.guests)
+            SentiaSlider(label: "Quiet from", low: .constant(0), high: $pris.quietFrom, bounds: 0...23, range: false, unit: ":00")
+            SentiaSlider(label: "Quiet until", low: .constant(0), high: $pris.quietTo, bounds: 0...23, range: false, unit: ":00")
+            SentiaSlider(label: "At least between cues", low: .constant(0), high: $pris.cooldown, bounds: 0...30, range: false, unit: " min")
+            HStack(spacing: 8) {
+                Chip(title: "Test: PRIS ONLINE", chosen: false) { pris.test() }
+                Chip(title: "Dismiss", chosen: pris.current != nil) { pris.dismiss() }
+            }
+            Text(pris.calendarState).font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+            // The fast reader: Pris Display's secret iCal address (Google Calendar → Pris Display's
+            // settings → Integrate calendar), kept in the keychain, never shown again.
+            SecureField(pris.feed.configured ? "Saved. Paste a new one to replace it" : "Pris Display's secret address in iCal format", text: $address)
+                .textFieldStyle(.plain).font(.sora(12)).padding(.horizontal, 10).frame(height: 30)
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Sentia.line, lineWidth: 1))
+            HStack(spacing: 8) {
+                Chip(title: "Save to keychain", chosen: false) { refused = !pris.feed.set(address); if !refused { address = "" } }
+                Chip(title: "Paste and save", chosen: false) {  // straight from the clipboard, never shown
+                    refused = !pris.feed.set(NSPasteboard.general.string(forType: .string) ?? "")
+                }
+                if pris.feed.configured { Chip(title: "Forget it", chosen: false) { pris.feed.forget() } }
+            }
+            Text(refused ? "That isn't a Google Calendar secret iCal address." : pris.feedState)
+                .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 // The show as OSC, for Notch: on or off, where to, and how early (Notch and the projector's own lag).
 struct OSCSettings: View {
     let osc: OSCOut
@@ -472,7 +428,7 @@ struct OSCSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel(text: "OSC (Notch)")
-            SentiaToggle(title: on ? "Sending the show" : "Off", on: Binding(get: { on }, set: { on = $0; osc.enabled = $0 }))
+            SentiaToggle(title: "Send the show to Notch", on: Binding(get: { on }, set: { on = $0; osc.enabled = $0 }))
             HStack(spacing: 8) {
                 TextField("Notch's address (127.0.0.1)", text: $host, onCommit: { osc.host = host.trimmingCharacters(in: .whitespaces) })
                     .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 220, height: 30)
@@ -487,8 +443,6 @@ struct OSCSettings: View {
                  : "Also sending to the projector at \(projectors.joined(separator: ", ")).")
                 .font(.sora(12)).foregroundColor(Sentia.ink2)
                 .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in projectors = osc.projectors }
-            Text("/sc/lows, /sc/mids, /sc/highs: levels 0-1, 60 a second. /sc/kick, /sc/snare, /sc/hat, /sc/bass: each hit's strength as it's heard. /sc/bpm, /sc/playing, /sc/flash, /sc/blackout, /sc/look, /sc/colour1-3 (r g b 0-1): when they change and every 2 s.")
-                .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { (on, host, port, delay) = (osc.enabled, osc.host, String(osc.port), osc.delayMs) }
     }

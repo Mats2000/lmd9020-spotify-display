@@ -1,4 +1,5 @@
-// The window: a sidebar of pages (Live, Lights, Display, TILES, Settings), each a calm Sentia page.
+// The window: a sidebar of places (the room, the show, each device, Pris, Setup), a live strip
+// across the top, and the page.
 
 import AppKit
 import SwiftUI
@@ -9,18 +10,22 @@ struct RootView: View {
         HStack(spacing: 0) {
             Sidebar(show: show).frame(width: 220)
             Rectangle().fill(Sentia.line).frame(width: 1)
-            Group {
-                switch show.page {
-                case .home: HousePage(show: show)
-                case .hits: HitsPage(show: show)
-                case .live: LivePage(show: show)
-                case .lights: LightsPage(show: show)
-                case .display: DisplayPage(show: show)
-                case .tiles: TilesPage(show: show)
-                case .settings: SettingsPage(show: show)
+            VStack(spacing: 0) {
+                if show.page != .now { LiveStrip(show: show) }
+                Group {
+                    switch show.page {
+                    case .now: NowPage(show: show)
+                    case .show: LivePage(show: show)
+                    case .lights: LightsPage(show: show)
+                    case .lmd, .sign, .mac, .projector: DisplayPage(show: show)
+                    case .tiles: TilesPage(show: show)
+                    case .pris: PrisPage(show: show)
+                    case .setup: SettingsPage(show: show)
+                    case .hits: HitsPage(show: show)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .background(Sentia.ink)
         .foregroundColor(Sentia.inkLight)
@@ -35,45 +40,138 @@ struct Sidebar: View {
                 Text("Show Control").font(.exo(20))
                 Text("by Sentia").font(.soraLight(12)).foregroundColor(Sentia.ink2)
             }
-            .padding(.top, 44).padding(.bottom, 32)
-            HStack(spacing: 6) {
-                Chip(title: "House", chosen: show.mode == .house, width: 86) { show.mode = .house }
-                Chip(title: "Show", chosen: show.mode == .show, width: 86) { show.mode = .show }
-            }
-            .padding(.bottom, 18)
-            ForEach(show.pages, id: \.self) { p in
-                let soon = false
-                ListRow(title: p.rawValue, chosen: show.page == p, trailing: {
-                    if soon { Text("soon").font(.sora(10.5)).foregroundColor(Sentia.ink2.opacity(0.7)) }
-                }) { show.page = p }
+            .padding(.top, 44).padding(.bottom, 26)
+            ForEach(Array(show.pages.enumerated()), id: \.offset) { _, group in
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(group, id: \.self) { p in NavRow(show: show, page: p) }
+                }
+                .padding(.bottom, 14)
             }
             Spacer()
-            VStack(alignment: .leading, spacing: 6) {
-                SectionLabel(text: "Now playing")
-                Text(show.title.isEmpty ? "—" : show.title).font(.sora(13)).lineLimit(2)
-                Text(show.artist).font(.soraLight(12)).foregroundColor(Sentia.ink2).lineLimit(1)
+            // What needs you, a click from Now; and Blackout, always in reach.
+            let needs = RoomHealth(show: show).items.filter { $0.problem != nil }.count
+            Button { show.page = .now } label: {
                 HStack(spacing: 8) {
-                    Circle().fill(show.status == "Listening to Spotify" ? Sentia.periwinkle : Sentia.line).frame(width: 6, height: 6)
-                    Text(show.status).font(.soraLight(11)).foregroundColor(Sentia.ink2)
-                }.padding(.top, 6)
+                    Circle().fill(needs > 0 ? Color.orange.opacity(0.85) : Sentia.periwinkle).frame(width: 7, height: 7)
+                    Text(needs > 0 ? "\(needs) need\(needs == 1 ? "s" : "") you" : "All good").font(.sora(12)).foregroundColor(Sentia.ink2)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.bottom, 24)
+            .buttonStyle(.plain)
+            .padding(.bottom, 14)
+            DeskButton(title: "Blackout", lit: show.blackout) { show.blackout.toggle() }
+                .padding(.bottom, 24)
         }
         .padding(.horizontal, 18)
+    }
+}
+
+// TILES and Hits: opened from Setup, with the way back.
+struct SubPage<Content: View>: View {
+    @ObservedObject var show: Show
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { show.page = .setup } label: {
+                Text("‹ Setup").font(.sora(12.5)).foregroundColor(Sentia.ink2).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 40).padding(.top, 18)
+            content()
+        }
+    }
+}
+
+// A place in the sidebar: its icon, its name, and a dot for how it is (orange: it needs you).
+struct NavRow: View {
+    @ObservedObject var show: Show
+    let page: Show.Page
+
+    static let icons: [Show.Page: String] = [
+        .now: "circle.circle", .show: "slider.horizontal.3", .lights: "lightbulb", .lmd: "tv", .sign: "rectangle.portrait",
+        .projector: "video", .mac: "laptopcomputer", .tiles: "square.grid.3x3", .pris: "sparkles", .setup: "gearshape", .hits: "waveform",
+    ]
+
+    // nil: no dot; true: fine; false: needs you.
+    private var state: Bool? {
+        switch page {
+        case .lights:
+            let needs = show.fixtures.contains { $0.held || !$0.settings.on } || !show.missingLights.isEmpty
+            return show.fixtures.isEmpty && show.missingLights.isEmpty ? nil : !needs
+        case .lmd: return show.displayHeard
+        case .sign:
+            let p = show.panel.panel
+            guard p.wanted != nil || p.viaBridge else { return nil }
+            return p.viaBridge ? p.bridge.linked : p.bleConnected
+        case .projector: return show.osc.belts.isEmpty && show.osc.others.isEmpty ? nil : true
+        case .mac: return show.screenOpen ? true : nil
+        case .tiles: return show.tilesName == nil ? nil : true
+        case .pris: return show.pris.on ? true : nil
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        let here = show.page == page
+        Button { show.page = page } label: {
+            HStack(spacing: 10) {
+                Image(systemName: Self.icons[page] ?? "circle").font(.system(size: 13, weight: .light)).frame(width: 18)
+                Text(page.rawValue).font(.sora(13))
+                Spacer()
+                if let s = state { Circle().fill(s ? Sentia.periwinkle : Color.orange.opacity(0.85)).frame(width: 6, height: 6) }
+            }
+            .foregroundColor(here ? Sentia.inkLight : Sentia.ink2)
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 9).fill(here ? Sentia.panel : Color.clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// Across the top of every page but Now: the song, the tempo, and the level, lit magenta on each kick.
+struct LiveStrip: View {
+    @ObservedObject var show: Show
+    @State private var kick = 0.0
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(show.title.isEmpty ? show.status : show.artist.isEmpty ? show.title : "\(show.title) · \(show.artist)")
+                .font(.sora(12.5)).foregroundColor(Sentia.ink2).lineLimit(1)
+            Spacer()
+            if show.timing.period > 0.25 {
+                Text("\(Int((60 / show.timing.period).rounded())) BPM").font(.sora(12)).foregroundColor(Sentia.ink2)
+            }
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Sentia.line).frame(height: 4)
+                    Capsule().fill(kick > 0.05 ? Sentia.magenta.opacity(0.4 + 0.6 * kick) : Sentia.periwinkle)
+                        .frame(width: g.size.width * min(1, show.timing.energy * 1.4), height: 4)
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .frame(width: 140, height: 12)
+        }
+        .padding(.horizontal, 40)
+        .frame(height: 44)
+        .overlay(Rectangle().fill(Sentia.line).frame(height: 1), alignment: .bottom)
+        .onChange(of: show.kicks) { _ in
+            kick = 1
+            withAnimation(.easeOut(duration: 0.3)) { kick = 0 }
+        }
     }
 }
 
 struct PageHeader: View {
     let title: String
     var body: some View {
-        Text(title).font(.exo(28)).padding(.top, 40).padding(.bottom, 28)
+        Text(title).font(.exo(28)).padding(.top, 28).padding(.bottom, 24)
     }
 }
 
 // MARK: - Screens
 
-// Three screens, picked like the lights: the LMD-9020 on the Wi-Fi, the LED panel on Bluetooth
-// and this Mac's own screen; the open one's controls below.
+// One screen's page (the LMD-9020, the LED sign, this Mac, the projector), chosen in the sidebar.
 struct DisplayPage: View {
     @ObservedObject var show: Show
     @ObservedObject var panel: PanelShow
@@ -85,34 +183,21 @@ struct DisplayPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageHeader(title: "Screens")
-                HStack(spacing: 12) {
-                    ScreenCard(name: "LMD-9020", on: show.displayHeard, line: show.displayHeard ? show.styleName : "Not on the Wi-Fi",
-                               chosen: show.screenTab == .lmd) { show.screenTab = .lmd }
-                    ScreenCard(name: "LED panel", on: panel.connected, line: panel.connected ? PanelPage.contentNames[panel.showing] ?? "" : panel.state,
-                               chosen: show.screenTab == .panel) { show.screenTab = .panel }
-                    ScreenCard(name: "This Mac", on: show.screenOpen,
-                               line: show.screenOpen ? (Self.screenScenes.first { $0.0 == show.screenScene }?.1 ?? "") : "Closed",
-                               chosen: show.screenTab == .mac) { show.screenTab = .mac }
-                    let belts = show.osc.belts, others = show.osc.others
+                PageHeader(title: show.page.rawValue)
+                let belts = show.osc.belts, others = show.osc.others
+                if show.screenTab == .projector && belts.count + others.count > 1 {
                     let own = show.projectorChosen.flatMap { k in others.first { $0.ip == k } }
-                    if !belts.isEmpty || others.isEmpty {
-                        ScreenCard(name: belts.count > 1 ? "Projectors · \(belts.count)" : "Projector", on: !belts.isEmpty,
-                                   line: belts.first?.state.lookName ?? "Not heard",
-                                   chosen: show.screenTab == .projector && own == nil && (!belts.isEmpty || others.isEmpty)) {
-                            show.projectorChosen = nil
-                            show.screenTab = .projector
+                    HStack(spacing: 12) {
+                        if !belts.isEmpty {
+                            ScreenCard(name: belts.count > 1 ? "TILES Belt · \(belts.count)" : "TILES Belt", on: true, line: belts.first?.state.lookName ?? "",
+                                       chosen: own == nil) { show.projectorChosen = nil }
+                        }
+                        ForEach(others, id: \.ip) { o in
+                            ScreenCard(name: o.state.shortName, on: true, line: o.state.lookName, chosen: own?.ip == o.ip) { show.projectorChosen = o.ip }
                         }
                     }
-                    ForEach(others, id: \.ip) { o in
-                        ScreenCard(name: o.state.shortName, on: true, line: o.state.lookName,
-                                   chosen: show.screenTab == .projector && (own?.ip ?? (belts.isEmpty ? others.first?.ip : nil)) == o.ip) {
-                            show.projectorChosen = o.ip
-                            show.screenTab = .projector
-                        }
-                    }
+                    .padding(.bottom, 28)
                 }
-                .padding(.bottom, 32)
                 switch show.screenTab {
                 case .lmd: lmd
                 case .panel: PanelPage(panel: panel)
@@ -153,9 +238,12 @@ struct DisplayPage: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     SectionLabel(text: "In the cover's place").padding(.bottom, 6)
+                    SentiaToggle(title: "Always the album art", on: $show.alwaysArt).padding(.bottom, 8)
                     ForEach(Array(["The album art", "1113, spinning", "A wire globe", "The Sentia E"].enumerated()), id: \.offset) { i, s in
-                        ListRow(title: s, chosen: show.lmdCover == i) { show.lmdCover = i }
+                        ListRow(title: s, chosen: show.alwaysArt ? i == 0 : show.lmdCover == i) { show.lmdCover = i }
                     }
+                    .opacity(show.alwaysArt ? 0.45 : 1)
+                    .disabled(show.alwaysArt)
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     SectionLabel(text: "Colours").padding(.bottom, 6)
@@ -262,7 +350,7 @@ struct PanelPage: View {
         .title: "Song", .neon: "Neon", .plasma: "Plasma", .rise: "Rise", .number: "1113",
         .drip: "Drip", .sweep: "Sweep", .tunnel: "Tunnel", .fire: "Fire", .helix: "Helix", .warp: "Warp", .ripple: "Ripple", .checker: "Checker",
         .elevator: "Elevator", .lightning: "Lightning",
-        .colours: "Colours", .bars: "Bars", .text: "Text", .off: "Off",
+        .bars: "Bars", .text: "Text", .off: "Off",
     ]
     static let contentNotes: [PanelShow.Content: String] = [
         .title: "The song and artist running along the panel in the cover's colour.",
@@ -280,16 +368,17 @@ struct PanelPage: View {
         .checker: "A checkerboard rolling along the panel and swaying.",
         .elevator: "A lit car riding up its shaft, floors streaming past, its display counting 10 to 13.",
         .lightning: "A bolt crawling down and branching, the sky flashing, the bolt fading back into the clouds.",
-        .colours: "The cover's colours along its length, still; the kick lifts it.",
         .bars: "A car stereo's display from about 2000: segmented columns, peaks that hang and drop, the BPM on top.",
         .text: "Your own words running along it.",
         .off: "Dark.",
     ]
     static let idleNames: [PanelShow.IdlePage: String] = [
-        .day: "your day", .clock: "the time", .soon: "rain on its way", .next: "the time to your next event", .meal: "a meal", .date: "the date", .sky: "the sky", .highLow: "the high and low", .rain: "the rain chance",
+        .clock: "the time", .soon: "rain on its way", .next: "the time to your next event", .meal: "a meal", .date: "the date", .sky: "the sky", .highLow: "the high and low", .rain: "the rain chance",
         .sun: "sunrise or sunset", .moon: "the moon", .air: "air and UV", .last: "the last song", .event: "your next event's name", .countdown: "your countdown",
     ]
-    static let still: [PanelShow.Content] = [.colours, .bars, .text, .off]
+    static let still: [PanelShow.Content] = [.bars, .text, .off]
+
+    @State private var more = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 34) {
@@ -298,7 +387,18 @@ struct PanelPage: View {
                 VStack(alignment: .leading, spacing: 30) {
                     header
                     content
-                    bench
+                    Button { withAnimation(.easeOut(duration: 0.15)) { more.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: more ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .light))
+                            Text(more ? "Less" : "More").font(.sora(12.5))
+                        }
+                        .foregroundColor(Sentia.ink2).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if more {
+                        extra
+                        bench
+                    }
                 }
                 .frame(maxWidth: 520, alignment: .leading)
             }
@@ -315,7 +415,6 @@ struct PanelPage: View {
                 if let a = panel.autopilot {
                     Text("The autopilot has the panel: \(Self.contentNames[a] ?? "").").font(.soraLight(11)).foregroundColor(Sentia.ink2)
                 } else if panel.shuffle {
-                    Text("A different loop with each song, and every 3 minutes while nothing plays.").font(.soraLight(11)).foregroundColor(Sentia.ink2)
                 }
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -348,17 +447,14 @@ struct PanelPage: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("LED panel").font(.sora(16))
-                    Text(panel.state).font(.soraLight(11)).foregroundColor(Sentia.ink2)
-                }
+                Text(panel.state).font(.soraLight(12)).foregroundColor(Sentia.ink2)
                 Spacer()
                 if panel.panel.wanted != nil { Chip(title: "Forget", chosen: false) { panel.forget() } }
-                else { Chip(title: "Find the panel", chosen: false) { panel.find() } }
+                else { Chip(title: "Find the sign", chosen: false) { panel.find() } }
             }
             if panel.panel.wanted == nil {
                 if panel.found.isEmpty {
-                    Text("Turn the panel on near this Mac and press Find. Close the CoolLED app on the phone first: the panel takes one connection at a time.")
+                    Text("Turn the sign on near this Mac and press Find. Close the CoolLED app on the phone first.")
                         .font(.soraLight(12)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
@@ -383,7 +479,6 @@ struct PanelPage: View {
                         Chip(title: Self.contentNames[c] ?? "", chosen: panel.showing == c) { panel.content = c; panel.shuffle = false }
                     }
                 }
-                Text(Self.contentNotes[panel.showing] ?? "").font(.soraLight(11)).foregroundColor(Sentia.ink2)
                 if panel.content == .text {
                     HStack(spacing: 8) {
                         TextField("Words for the panel", text: $panel.text, onCommit: panel.sendText)
@@ -399,12 +494,14 @@ struct PanelPage: View {
                     SentiaToggle(title: "Own colours", on: $panel.own)
                     if panel.own { Swatches(colours: $panel.ownColours) }
                 }
-                Text(panel.autopilot != nil ? "The autopilot brings its own colours while it runs."
-                     : panel.own ? "Click a colour to change it. The panel shows seven colours: each becomes the nearest."
-                     : "The show's colours: the cover's, or the lit lamp's palette.")
-                    .font(.soraLight(11)).foregroundColor(Sentia.ink2)
             }
             SentiaSlider(label: "Brightness", low: .constant(0), high: $panel.brightness, bounds: 0...100, range: false, unit: "%")
+        }
+    }
+
+    // Set once: how it moves with the music, how it stands, what it rests on.
+    private var extra: some View {
+        VStack(alignment: .leading, spacing: 26) {
             SentiaSlider(label: "Kick", low: .constant(0), high: $panel.kickDepth, bounds: 0...100, range: false, unit: "%")
                 .help("How far the panel dips between kicks; each kick brings it back to full.")
             SentiaSlider(label: "Speed", low: .constant(0), high: $panel.speed, bounds: 0...100, range: false, unit: "%")
@@ -416,10 +513,9 @@ struct PanelPage: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 SentiaToggle(title: "Weather and time when nothing plays", on: $panel.idleInfo)
-                Text(panel.idle ? (panel.idleLoop.map { "Nothing playing: \(Self.contentNames[$0] ?? "") takes its turn, then the pages again." }
+                    .help(panel.idle ? (panel.idleLoop.map { "Nothing playing: \(Self.contentNames[$0] ?? "") takes its turn, then the pages again." }
                                    ?? "Nothing playing: showing \(Self.idleNames[panel.idlePage] ?? "")\(panel.weather.map { ", Atlanta \($0.temp)°" } ?? "").")
                      : "After 20 s of quiet, by turns: the time and temperature, a meal (milk, ramen or martinis by the hour), the date, the sky, the high and low, rain, sunrise or sunset, the moon, air and UV, your next event, your countdown; then a loop for a minute.")
-                    .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Text("Countdown").font(.sora(12)).foregroundColor(Sentia.ink2)
                     DatePicker("", selection: Binding(get: { panel.countdownDate ?? Date().addingTimeInterval(7 * 86_400) },
@@ -453,8 +549,6 @@ struct PanelPage: View {
             ForEach(Array(panel.lines.enumerated()), id: \.offset) { _, l in
                 Text(l).font(.soraLight(10.5)).foregroundColor(Sentia.ink2).lineLimit(1).truncationMode(.middle)
             }
-            Text("Everything sent and every answer: ~/Library/Logs/Show Control/panel.log")
-                .font(.soraLight(10.5)).foregroundColor(Sentia.ink2.opacity(0.7))
         }
     }
 }
@@ -479,8 +573,6 @@ extension DisplayPage {
                     Chip(title: name, chosen: show.screenScene == k) { show.screenScene = k }
                 }
             }
-            Text("Auto moves to the next scene with each song; the camera finds its own shots. On the screen: 1-9 pick a scene, drag to look around, click to hit, scroll for speed, Esc closes.")
-                .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: 512, alignment: .leading)
     }
@@ -518,6 +610,7 @@ struct SchemeDots: View {
 struct LightsPage: View {
     @ObservedObject var show: Show
     @State private var more = false  // spots, size and direction
+    @State private var removing: String?  // a light waiting on "Remove it?"
 
     private func bind<T>(_ kp: WritableKeyPath<LampLook, T>) -> Binding<T> {
         Binding(get: { show.look[keyPath: kp] }, set: { var l = show.look; l[keyPath: kp] = $0; show.look = l })
@@ -543,29 +636,33 @@ struct LightsPage: View {
                 HStack(alignment: .lastTextBaseline) {
                     PageHeader(title: "Lights")
                     Spacer()
-                    AddGoveeButton(govee: show.rig.govee)
+                    AddGoveeButton(show: show)
                     AddDMXButton(show: show)
-                    SentiaToggle(title: show.lampsOn ? "Lights follow the music" : "Lights off", on: $show.lampsOn)
                 }
-                if !show.dmxLights.isEmpty || show.dmxPort != nil {
-                    Text(show.dmxPort.map { "DMX: ENTTEC Open DMX on \($0), sending 40 times a second." }
-                         ?? "DMX: plug in the ENTTEC Open DMX; Show Control finds it by itself.")
-                        .font(.soraLight(11)).foregroundColor(Sentia.ink2).padding(.top, -14).padding(.bottom, 18)
+                // Every light: the ones here, the ones set up but not answering, and TILES' pads.
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 196), spacing: 12)], alignment: .leading, spacing: 12) {
+                    ForEach(show.fixtures) { f in LightTab(show: show, fixture: f, chosen: f.id == show.light?.id) }
+                    ForEach(show.missingLights, id: \.self) { id in
+                        LightCard(name: show.lightName(id), line: "Not on the Wi-Fi", away: true, remove: { removing = id }) {}
+                    }
+                    LightCard(name: "TILES pads", line: show.tilesName == nil ? "Not plugged in" : show.tiles.on ? "With the show" : "Their own lights",
+                              away: show.tilesName == nil) { show.page = .tiles }
                 }
+                .padding(.bottom, 32)
                 if show.fixtures.isEmpty {
                     Text("Looking for lights…").font(.soraLight(12)).foregroundColor(Sentia.ink2)
-                } else {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 12) {
-                            ForEach(show.fixtures) { f in LightTab(show: show, fixture: f, chosen: f.id == show.light?.id) }
-                        }
-                    }
-                    .padding(.bottom, 32)
-                    if let f = show.light { panel(f) }
+                } else if let f = show.light {
+                    panel(f)
                 }
                 Color.clear.frame(height: 40)
             }
             .padding(.horizontal, 40)
+        }
+        .alert("Remove \(removing.map(show.lightName) ?? "this light")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Remove", role: .destructive) { if let id = removing { show.removeLight(id) }; removing = nil }
+            Button("Cancel", role: .cancel) { removing = nil }
+        } message: {
+            Text(removing?.hasPrefix("dmx:") == true ? "Its settings go with it." : "The show lets go of it and forgets it. You can add it back from Add a light.")
         }
     }
 
@@ -575,23 +672,25 @@ struct LightsPage: View {
             VStack(alignment: .leading, spacing: 30) {
                 HStack(spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(f.name).font(.sora(16))
-                        Text(f.kind == .govee ? "Govee · \(f.segments) segments · \(f.address)" : f.kind == .dmx ? "DMX light" : "Matter light")
+                        Text(show.lightName(f.id)).font(.sora(16))
+                        Text(f.kind == .govee ? "\(f.segments) segments" : f.kind == .dmx ? "DMX light" : "Matter bulb")
                             .font(.soraLight(11)).foregroundColor(Sentia.ink2)
                     }
                     Spacer()
                     if f.kind == .dmx {
-                        Chip(title: "Remove", chosen: false) { show.removeDMX(f.id) }
+                        Chip(title: "Remove", chosen: false) { removing = f.id }
                         SentiaToggle(title: "", on: Binding(get: { f.settings.on }, set: { v in show.update(f.id) { $0.settings.on = v } }))
                     } else if f.held {
                         Chip(title: "Take back", chosen: false) { show.takeBack(f.id) }
+                        Chip(title: "Remove", chosen: false) { removing = f.id }
                     } else {
                         Chip(title: "Hand to Alexa", chosen: false) { show.hold(f.id) }
+                        Chip(title: "Remove", chosen: false) { removing = f.id }
                         SentiaToggle(title: "", on: Binding(get: { f.settings.on }, set: { v in show.update(f.id) { $0.settings.on = v } }))
                     }
                 }
                 if f.held {
-                    Text("Alexa has it. The show leaves it alone until you take it back.").font(.soraLight(12.5)).foregroundColor(Sentia.ink2)
+                    Text("Alexa has it.").font(.soraLight(12.5)).foregroundColor(Sentia.ink2)
                 } else {
                     if f.kind == .matter { bulbStyle(f) }
                     if f.kind == .dmx { DMXSettings(show: show, id: f.id) }
@@ -604,11 +703,11 @@ struct LightsPage: View {
                                 HStack(spacing: 8) {
                                     Chip(title: "On its own", chosen: f.settings.mirror == nil) { show.update(f.id) { $0.settings.mirror = nil } }
                                     ForEach(leaders) { l in
-                                        Chip(title: l.name, chosen: f.settings.mirror == l.id) { show.update(f.id) { $0.settings.mirror = l.id } }
+                                        Chip(title: show.lightName(l.id), chosen: f.settings.mirror == l.id) { show.update(f.id) { $0.settings.mirror = l.id } }
                                     }
                                 }
                                 if let m = f.settings.mirror, let l = show.fixtures.first(where: { $0.id == m }) {
-                                    Text("Does everything \(l.name) does, on its own segments: the look, the kicks, the desk. Set them there; only its brightness is its own.")
+                                    Text("Follows \(show.lightName(l.id)); only its brightness is its own.")
                                         .font(.soraLight(11)).foregroundColor(Sentia.ink2).fixedSize(horizontal: false, vertical: true)
                                 }
                             }
@@ -624,7 +723,7 @@ struct LightsPage: View {
                 }
             }
             .frame(maxWidth: 520)
-            if show.main(of: f) == nil { presets(f).frame(width: 230) }
+            if show.main(of: f) == nil && !f.held { presets(f).frame(width: 230) }
         }
     }
 
@@ -643,7 +742,6 @@ struct LightsPage: View {
                     Chip(title: s.1, chosen: f.settings.bulbStyle == s.0) { show.update(f.id) { $0.settings.bulb = s.0 } }
                 }
             }
-            Text(Self.bulbStyles.first { $0.0 == f.settings.bulbStyle }?.2 ?? "").font(.soraLight(11.5)).foregroundColor(Sentia.ink2)
         }
     }
 
@@ -677,8 +775,6 @@ struct LightsPage: View {
                 Chip(title: "With the song", chosen: show.look.bySong) { bind(\.followsSong).wrappedValue = true }
             }
             if show.look.bySong {
-                Text("One colour at a time; the next when the song changes character (a drop, a breakdown, a new part). Changes so far: \(show.timing.songSteps).")
-                    .font(.soraLight(11.5)).foregroundColor(Sentia.ink2)
             }
         }
         VStack(alignment: .leading, spacing: 26) {
@@ -836,7 +932,7 @@ struct AddDMXButton: View {
     @State private var layout = "DRGB"
 
     var body: some View {
-        Chip(title: "Add DMX light", chosen: false) {
+        Chip(title: "Add a DMX light", chosen: false) {
             address = (show.dmxLights.map { $0.address + $0.channels.count }.max() ?? 1)
             open = true
         }
@@ -872,24 +968,56 @@ struct LightTab: View {
         Button { show.selected = fixture.id } label: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text(fixture.name).font(.sora(13)).lineLimit(1)
+                    Text(show.lightName(fixture.id)).font(.sora(13)).lineLimit(1)
                     Spacer()
                     Circle().fill(fixture.held ? Sentia.line : (fixture.settings.on ? Sentia.periwinkle : Sentia.line)).frame(width: 6, height: 6)
                 }
                 HStack(spacing: 2) {
-                    ForEach(Array((show.live[fixture.id] ?? [.black]).enumerated()), id: \.offset) { _, c in
-                        RoundedRectangle(cornerRadius: 2).fill(c.color).frame(height: 10)
+                    ForEach(Array((fixture.held ? [RGB.black] : show.live[fixture.id] ?? [.black]).enumerated()), id: \.offset) { _, c in
+                        RoundedRectangle(cornerRadius: 2).fill(fixture.held ? Sentia.line.opacity(0.5) : c.color).frame(height: 10)
                     }
                 }
                 Text(fixture.held ? "Alexa has it" : !fixture.settings.on ? "Off"
-                     : show.main(of: fixture).map { "With \($0.name)" }
+                     : show.main(of: fixture).map { "With \(show.lightName($0.id))" }
                      ?? fixture.settings.look.name + (show.family(of: fixture).isEmpty ? "" : " · leads \(show.family(of: fixture).count)"))
                     .font(.soraLight(11)).foregroundColor(Sentia.ink2).lineLimit(1)
             }
             .padding(14)
-            .frame(width: 200)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 16).fill(chosen ? Sentia.panel : Color.clear))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(chosen ? Sentia.periwinkle : Sentia.line, lineWidth: chosen ? 1.2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// A light that isn't one of the show's own (not answering, or TILES): its name and a line.
+struct LightCard: View {
+    let name: String, line: String
+    let away: Bool
+    var remove: (() -> Void)? = nil
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(name).font(.sora(13)).lineLimit(1)
+                    Spacer()
+                    if let remove {
+                        Button(action: remove) { Image(systemName: "xmark").font(.system(size: 10, weight: .light)).foregroundColor(Sentia.ink2) }
+                            .buttonStyle(.plain).help("Remove")
+                    } else {
+                        Circle().fill(away ? Sentia.line : Sentia.periwinkle).frame(width: 6, height: 6)
+                    }
+                }
+                RoundedRectangle(cornerRadius: 2).fill(Sentia.line.opacity(0.5)).frame(height: 10)
+                Text(line).font(.soraLight(11)).foregroundColor(Sentia.ink2).lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Sentia.line, lineWidth: 1))
+            .opacity(away ? 0.6 : 1)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1082,7 +1210,6 @@ struct TilesPage: View {
                                     Chip(title: an.1, chosen: a == an.0, width: 112) { set { $0.animation = an.0 } }
                                 }
                             }
-                            Text(Self.animations.first { $0.0 == a }?.2 ?? "").font(.soraLight(11.5)).foregroundColor(Sentia.ink2)
                         }
                         VStack(alignment: .leading, spacing: 26) {
                             SentiaSlider(label: "Brightness", low: .constant(0), high: int(\.brightness), bounds: 0...100, range: false, unit: "%")
@@ -1127,8 +1254,6 @@ struct TilesPage: View {
                     }
                     .frame(width: 360, alignment: .leading)
                 }
-                Text("Only while the music plays. TILES goes back to its own lights two seconds after the show stops; its pads still play notes underneath.")
-                    .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).frame(maxWidth: 520, alignment: .leading).padding(.top, 36)
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .lastTextBaseline) {
                         SectionLabel(text: show.launchkeyName ?? "Launchkey MK4")
@@ -1206,16 +1331,29 @@ struct TilesDeskSettings: View {
 // Govee lamps answer a scan on the network by themselves (LAN Control on, in the Govee Home app):
 // look for them now, or ask one address the scan doesn't reach.
 struct AddGoveeButton: View {
-    let govee: GoveeLamps
+    let show: Show
+    private var govee: GoveeLamps { show.rig.govee }
     @State private var open = false
     @State private var ip = ""
     var body: some View {
-        Chip(title: "Govee lights", chosen: open) { open.toggle() }
+        Chip(title: "Add a light", chosen: open) { open.toggle() }
             .popover(isPresented: $open) {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Turn on LAN Control for each light in the Govee Home app; Show Control finds them on the Wi-Fi.")
                         .font(.soraLight(11.5)).foregroundColor(Sentia.ink2).frame(width: 280, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     Chip(title: "Look for lights now", chosen: false) { govee.discover() }
+                    // Removed lights, to pair again in one click.
+                    ForEach(show.removedLights, id: \.self) { id in
+                        HStack {
+                            Text(show.lightName(id)).font(.sora(12.5))
+                            Spacer()
+                            Chip(title: "Add back", chosen: false) {
+                                show.restoreLight(id)
+                                if id.hasPrefix("govee:") { govee.discover(at: String(id.dropFirst(6))) }
+                            }
+                        }
+                        .frame(width: 280)
+                    }
                     HStack(spacing: 8) {
                         TextField("Its address (192.168.1.x)", text: $ip, onCommit: { add() })
                             .textFieldStyle(.plain).font(.sora(13)).padding(.horizontal, 10).frame(width: 190, height: 30)
@@ -1229,6 +1367,7 @@ struct AddGoveeButton: View {
     private func add() {
         let a = ip.trimmingCharacters(in: .whitespaces)
         guard a.split(separator: ".").count == 4 else { return }
+        show.restoreLight("govee:\(a)")  // added again by hand: back in the list
         govee.discover(at: a)
         ip = ""
     }

@@ -15,7 +15,7 @@ extension Show {
         let r = autopilot != nil ? liveRecipe : nil
         var out: [DeskLane] = []
         out.append(DeskLane(id: "lmd", name: "LMD-9020", now: r?.display ?? styleName, options: styles.map { ($0, $0) }))
-        out.append(DeskLane(id: "panel", name: "LED panel", now: PanelPage.contentNames[panel.unpinned] ?? "",
+        out.append(DeskLane(id: "panel", name: "LED sign", now: PanelPage.contentNames[panel.unpinned] ?? "",
                             options: PanelShow.Content.allCases.filter { $0 != .title }.map { ($0.rawValue, PanelPage.contentNames[$0] ?? $0.rawValue) }))
         let scene = { (k: String) in DisplayPage.screenScenes.first { $0.0 == k }?.1 ?? k }
         out.append(DeskLane(id: "mac", name: "This Mac", now: screenOpen ? scene(screenScene) : "Closed · \(scene(screenScene))",
@@ -33,11 +33,11 @@ extension Show {
         }
         for f in fixtures where !f.held && main(of: f) == nil {  // a family is one lane, its main's
             if f.kind == .matter {
-                out.append(DeskLane(id: "f:" + f.id, name: f.name, now: (r?.bulb ?? f.settings.bulbStyle).rawValue.capitalized,
+                out.append(DeskLane(id: "f:" + f.id, name: lightName(f.id), now: (r?.bulb ?? f.settings.bulbStyle).rawValue.capitalized,
                                     options: BulbStyle.allCases.map { ("bulb:" + $0.rawValue, $0.rawValue.capitalized) }))
             } else {
                 let family = family(of: f)
-                out.append(DeskLane(id: "f:" + f.id, name: family.isEmpty ? f.name : "\(f.name) + \(family.count)", now: r.map { $0.movement.rawValue.capitalized } ?? f.settings.look.name,
+                out.append(DeskLane(id: "f:" + f.id, name: family.isEmpty ? lightName(f.id) : "\(lightName(f.id)) + \(family.count)", now: r.map { $0.movement.rawValue.capitalized } ?? f.settings.look.name,
                                     options: looks.map { ("look:" + $0.id.uuidString, $0.name) }))
             }
         }

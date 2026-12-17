@@ -26,10 +26,10 @@ struct ProjectorPage: View {
                 Text("\(p.state.name) at \(p.ip) · \(p.state.w)×\(p.state.h) · \(p.state.fps) fps")
                     .font(.soraLight(12)).foregroundColor(Sentia.ink2)
                 if !p.state.belt {
-                    Text("Its own thing: the autopilot and the projector cues leave its look alone. It takes the kicks, the tempo, the colours, Flash and Blackout, and it has its own lane on the Live page.")
+                    Text("Its own look: the autopilot leaves it alone.")
                         .font(.sora(12)).foregroundColor(Sentia.inkLight).frame(width: 560, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                 } else if let a = autopilotLook {
-                    Text("The autopilot is running the projector (now \(a)), in step with the other screens. Turn it off on the Live page to choose here.")
+                    Text("The autopilot is running it (now \(a)).")
                         .font(.sora(12)).foregroundColor(Sentia.inkLight)
                 }
                 HStack(alignment: .top, spacing: 40) {

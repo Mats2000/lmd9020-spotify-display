@@ -38,6 +38,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "Quit Show Control", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+        // Edit, so text fields take Cmd-X, C, V, A and Z.
+        let editItem = NSMenuItem(), edit = NSMenu(title: "Edit")
+        for (title, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+                                     ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] {
+            edit.addItem(withTitle: title, action: Selector(title == "Redo" ? "redo:" : action), keyEquivalent: key)
+        }
+        editItem.submenu = edit
+        menu.addItem(editItem)
         NSApp.mainMenu = menu
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
@@ -127,7 +135,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         menu.addItem(.separator())
         add(menu, "Open Show Control", #selector(open))
-        add(menu, show.mode == .house ? "Switch to Show mode" : "Switch to House mode", #selector(toggleMode))
         add(menu, "Lights", #selector(toggleLights), on: show.lampsOn)
         add(menu, "House lights", #selector(toggleHouse), on: show.house)
         add(menu, "Blackout", #selector(toggleBlackout), on: show.blackout)
@@ -142,7 +149,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let on { i.state = on ? .on : .off }
     }
     @objc private func toggleLights() { show.lampsOn.toggle() }
-    @objc private func toggleMode() { show.mode = show.mode == .house ? .show : .house }
     @objc private func toggleBlackout() { show.blackout.toggle() }
     @objc private func toggleHouse() { show.house.toggle() }
     @objc private func toggleWeb() { show.webOn.toggle() }

@@ -10,19 +10,28 @@ let schemes = ["Cover Colours", "Sentia", "Ice", "Amber", "Soft Club"]  // Colou
 let oneColourScheme = "One Colour"  // the display's scheme 5, in Show.paletteColour
 
 final class Show: ObservableObject {
-    enum Page: String, CaseIterable { case home = "Home", live = "Live", lights = "Lights", display = "Screens", tiles = "TILES", hits = "Hits", settings = "Settings" }
-    // House: one calm page for every day (Home) and Settings. Show: the desk and every setting.
+    // The window's places: the room at a glance, the show, each device, then Pris and Setup (Hits opens from Setup).
+    enum Page: String, CaseIterable {
+        case now = "Now", show = "Show", lights = "Lights", lmd = "LMD-9020", sign = "LED sign", projector = "Projector", mac = "This Mac",
+             tiles = "TILES", pris = "Pris", setup = "Setup", hits = "Sound"
+        var screen: ScreenTab? { [.lmd: .lmd, .sign: .panel, .mac: .mac, .projector: .projector][self] }
+    }
+    // The phone page's House and Show (the window has one way through).
     enum Mode: String, CaseIterable { case house, show }
     @Published var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .house {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "mode")
-            if !pages.contains(page) { page = pages[0] }
         }
     }
-    var pages: [Page] { mode == .house ? [.home, .settings] : [.live, .lights, .display, .tiles, .hits, .settings] }
+    let pages: [[Page]] = [[.now, .show, .hits], [.lights, .lmd, .sign, .projector, .mac, .tiles], [.pris, .setup]]
 
-    @Published var page: Page = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .live {
-        didSet { UserDefaults.standard.set(page.rawValue, forKey: "page"); wantFrames(); previewTimer() }
+    @Published var page: Page = Page(rawValue: UserDefaults.standard.string(forKey: "page") ?? "") ?? .now {
+        didSet {
+            UserDefaults.standard.set(page.rawValue, forKey: "page")
+            if let s = page.screen { screenTab = s }
+            wantFrames()
+            previewTimer()
+        }
     }
     @Published var styleName: String { didSet { UserDefaults.standard.set(styleName, forKey: "styleName"); applyStyle() } }
     @Published var schemeName: String { didSet { UserDefaults.standard.set(schemeName, forKey: "schemeName"); applyStyle() } }
@@ -247,6 +256,26 @@ final class Show: ObservableObject {
         guard let k = dmxLights.firstIndex(where: { "dmx:" + $0.id == id }) else { return }
         change(&dmxLights[k])
     }
+    // Takes a light out: handed back to its own control first (as "Hand to Alexa"), then forgotten,
+    // and not listed again even when it answers, until it's added again by its address.
+    func removeLight(_ id: String) {
+        if id.hasPrefix("dmx:") { return removeDMX(id) }
+        heldIDs.insert(id)
+        if fixtures.contains(where: { $0.id == id }) { hold(id) }
+        venue.removed = Array(Set((venue.removed ?? []) + [id]))
+        venue.fixtures[id] = nil
+        venue.names[id] = nil
+        if selected == id { selected = nil }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.refreshFixtures(); self?.saveVenue() }
+    }
+    var removedLights: [String] { (venue.removed ?? []).sorted() }
+    func restoreLight(_ id: String) {
+        guard venue.removed?.contains(id) == true else { return }
+        venue.removed?.removeAll { $0 == id }
+        heldIDs.remove(id)
+        saveVenue()
+    }
+
     func removeDMX(_ id: String) {
         dmxLights.removeAll { "dmx:" + $0.id == id }
         venue.fixtures[id] = nil
@@ -325,6 +354,10 @@ final class Show: ObservableObject {
     @Published var lmdCover = UserDefaults.standard.integer(forKey: "lmdCover") {
         didSet { UserDefaults.standard.set(lmdCover, forKey: "lmdCover") }
     }
+    // The album art in the cover's place whatever's picked there and whatever the autopilot does.
+    @Published var alwaysArt = UserDefaults.standard.bool(forKey: "lmdAlwaysArt") {
+        didSet { UserDefaults.standard.set(alwaysArt, forKey: "lmdAlwaysArt") }
+    }
     @Published var screenRes = UserDefaults.standard.object(forKey: "screenRes") as? Int ?? 240 {
         didSet { UserDefaults.standard.set(screenRes, forKey: "screenRes"); screenSettings() }
     }
@@ -348,6 +381,7 @@ final class Show: ObservableObject {
     }
     // The LED panel on Bluetooth (Panel.swift), and which screen the Screens page has open.
     let panel = PanelShow()
+    let pris = Pris()
     enum ScreenTab: String, CaseIterable { case lmd, panel, mac, projector }
     @Published var projectorChosen: String?  // which one's page is open ("address:port"; nil: the L's)
     @Published var screenTab = ScreenTab(rawValue: UserDefaults.standard.string(forKey: "screenTab") ?? "") ?? .lmd {
@@ -437,8 +471,8 @@ final class Show: ObservableObject {
     }
     private var drawTimer: Timer?
     private func previewTimer() {
-        panel.previewing = windowVisible && page == .display && screenTab == .panel
-        let want = windowVisible && page == .display && screenTab == .lmd
+        panel.previewing = windowVisible && page == .sign
+        let want = windowVisible && page == .lmd
         if want == (drawTimer != nil) { return }
         drawTimer?.invalidate()
         drawTimer = want ? Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.drawPreview() } : nil
@@ -550,7 +584,6 @@ final class Show: ObservableObject {
             self.applyAutopilot()
         }
         rig.tiles.set(tiles)
-        if !pages.contains(page) { page = pages[0] }
         dmxLights = venue.dmx ?? []
         rig.dmx.lights = Dictionary(uniqueKeysWithValues: dmxLights.map { ("dmx:" + $0.id, $0) })
         rig.govee.onFound = { [weak self] in self?.refreshFixtures() }
@@ -592,6 +625,27 @@ final class Show: ObservableObject {
             scans += 1
             if self.rig.govee.lamps.isEmpty || scans % 6 == 0 { self.rig.govee.discover() }
         }
+        wirePris()
+    }
+
+    // Pris reaches the LMD-9020 by its own packet and the LED sign through the panel's show. A
+    // pinned look, Flash or Strobe on a screen keeps her off it; Blackout keeps her off both.
+    private func wirePris() {
+        let link = link, panel = panel
+        pris.blackout = { [weak self] in self?.blackout ?? true }
+        pris.overridden = { [weak self] s in
+            guard let self else { return true }
+            return self.flash || self.strobe || self.pins[s == .lmd ? "lmd" : "panel"] != nil
+        }
+        pris.ready = { [weak self] s in
+            guard let self else { return false }
+            let sign = panel.panel.viaBridge ? panel.panel.bridge.linked : panel.panel.bleConnected  // the sign itself, not just its board
+            return s == .lmd ? self.displayHeard : sign && !panel.panel.dark && panel.showing != .off
+        }
+        pris.sendLMD = { link.send($0) }
+        pris.showLED = { panel.pris($0) }
+        pris.stopLED = { panel.endPris() }
+        panel.onCueFrame = { [weak self] in self?.pris.ledFirstFrame() }
     }
 
     func shutDown() { rig.shutDown() }
@@ -637,7 +691,6 @@ final class Show: ObservableObject {
         case .bars: return "Scanner"
         case .drip: return "Rings"
         case .plasma, .fire: return "Waves"
-        case .colours: return "Pop"
         case .helix: return "Cubes"
         default: return "E"
         }
@@ -687,7 +740,7 @@ final class Show: ObservableObject {
     // bars) that suit its display style, by the look and the song.
     static func panelShow(for r: Autopilot.Recipe, song: String) -> PanelShow.Content {
         let pools: [String: [PanelShow.Content]] = [
-            "Lava": [.plasma, .fire, .ripple, .colours], "Fractal": [.tunnel, .helix, .ripple],
+            "Lava": [.plasma, .fire, .ripple], "Fractal": [.tunnel, .helix, .ripple],
             "Classic Glow": [.rise, .neon, .drip], "Spectrum": [.sweep, .bars, .checker, .drip],
             "Pulse Halo": [.ripple, .tunnel, .warp, .elevator], "Rave": [.warp, .checker, .number, .fire, .lightning, .bars],
         ]
@@ -760,7 +813,7 @@ final class Show: ObservableObject {
         capture.input = soundInput
         analyzer.lineIn = line
         // 1113 on the panel: the display's cover spins 1113 with it (and the projector shows 1113).
-        analyzer.cover = autopilot != nil && panel.autopilot == .number ? 1 : UInt8(max(0, min(3, lmdCover)))
+        analyzer.cover = alwaysArt ? 0 : autopilot != nil && panel.autopilot == .number ? 1 : UInt8(max(0, min(3, lmdCover)))
         Sync.live = line
         if capture.running && capture.listening != soundInput {
             Task { await capture.stop() }
@@ -794,7 +847,7 @@ final class Show: ObservableObject {
         // Every output's own delay while it's in the show, for Sync to land them together.
         Sync.own("the display", displayHeard && analyzer.enabled ? displayOwn : nil)
         Sync.own("this Mac's screen", screenOpen ? screenOwn : nil)
-        Sync.own("the LED panel", panel.connected && panel.kickDepth > 0 ? (panel.panel.viaBridge ? 0.04 : Self.panelOwn) : nil)
+        Sync.own("the LED sign", panel.connected && panel.kickDepth > 0 ? (panel.panel.viaBridge ? 0.04 : Self.panelOwn) : nil)
         Sync.own("Notch", osc.active ? Double(osc.delayMs) / 1000 : nil)
         let beat = rig.tapped?.1 ?? timing.period
         Sync.beat = beat > 0.25 ? beat : 0
@@ -851,10 +904,10 @@ final class Show: ObservableObject {
 
     // The window's preview of the display, drawn by the firmware's own scene code.
     private func drawPreview() {
-        guard windowVisible, page == .display, screenTab == .lmd else { return }
+        guard windowVisible, page == .lmd else { return }
         let r = analyzer.reading
         lmd_demo_set_playing(watcher.playing ? 1 : 0, watcher.paused ? 1 : 0)
-        lmd_demo_set_cover(Int32(max(0, min(3, lmdCover))), soundInput != nil ? 1 : 0)
+        lmd_demo_set_cover(alwaysArt ? 0 : Int32(max(0, min(3, lmdCover))), soundInput != nil ? 1 : 0)
         let now = Date(), c = Calendar.current.dateComponents([.hour, .minute, .weekday, .month, .day], from: now)
         let ms = UInt32(truncatingIfNeeded: Int(now.timeIntervalSince(started) * 1000))
         r.bands.withUnsafeBufferPointer { b in
@@ -947,6 +1000,8 @@ final class Show: ObservableObject {
         }
         found += rig.matter.names.map { Fixture(id: "matter:\($0)", name: $0, kind: .matter, segments: 1) }
         found += dmxLights.map { Fixture(id: "dmx:" + $0.id, name: $0.name, kind: .dmx, segments: 1) }
+        let removed = Set(venue.removed ?? [])
+        found.removeAll { removed.contains($0.id) }
         found.sort { ($0.kind.rawValue, $0.name) < ($1.kind.rawValue, $1.name) }
         for k in found.indices {
             let id = found[k].id
@@ -967,6 +1022,19 @@ final class Show: ObservableObject {
             }
         }
         if found != fixtures { fixtures = found }
+    }
+
+    // Govee lamps set up here before but not answering now.
+    var missingLights: [String] {
+        let here = Set(fixtures.map(\.id))
+        let removed = Set(venue.removed ?? [])
+        return venue.fixtures.keys.filter { $0.hasPrefix("govee:") && !here.contains($0) && !removed.contains($0) }.sorted()
+    }
+    // A light's name as people say it: "Govee lamp · 91" by its address's last number, "Bulb", a DMX light's own.
+    func lightName(_ id: String) -> String {
+        if id.hasPrefix("govee:") { return "Govee lamp · " + (id.split(separator: ".").last.map(String.init) ?? "") }
+        if id.hasPrefix("matter:") { return "Bulb" }
+        return fixtures.first { $0.id == id }?.name ?? id
     }
 
     func update(_ id: String, _ change: (inout Fixture) -> Void) {
