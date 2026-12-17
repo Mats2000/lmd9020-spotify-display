@@ -29,6 +29,7 @@ TEXT_CHARS = (
 )
 CLOCK_CHARS = list("0123456789:- ")
 MICRO_CHARS = [chr(c) for c in range(0x20, 0x7F)] + ["\u00b7", "\u2014", "\u00b0"]
+HEADLINE_CHARS = [chr(c) for c in range(0x20, 0x7F)] + [chr(c) for c in range(0xC0, 0x100)] + ["\u00b7", "\u2013", "\u2014", "\u2026"]
 
 # (C name, file, size px, characters, tabular digits, alpha gamma, extra spacing px)
 FONTS = [
@@ -39,6 +40,8 @@ FONTS = [
     ("sora_clock", "Sora-Light.ttf", 58, CLOCK_CHARS, True, 0.90, 0.0),
     # Labels on the screensavers: dial numerals, indicator words, fine print.
     ("sora_micro", "Sora-Regular.ttf", 9, MICRO_CHARS, False, 0.70, 0.7),
+    # Pris's headline on her card.
+    ("sora_headline", "Sora-SemiBold.ttf", 21, HEADLINE_CHARS, False, 0.85, 0.4),
 ]
 
 DEFAULT_FONT_DIRS = [

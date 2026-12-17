@@ -7,6 +7,7 @@
 #include "color.h"
 #include "fakeaudio.h"
 #include "font.h"
+#include "pris.h"
 #include "visualizer.h"
 
 // The latest from Spotify, copied to the render loop every frame.
@@ -34,6 +35,7 @@ struct NowPlaying {
         uint8_t cover = 0;         // a CoverKind: the album art, or a spinning logo in its place
         bool line = false;         // the music comes into the Mac from a sound card, not Spotify
     } audio;
+    PrisCue pris;                  // a card from Pris over everything, for a few seconds
 };
 
 struct ClockTime {
@@ -84,6 +86,9 @@ public:
     // Full-screen TV snow whatever is playing (panel refresh: the BOOT button, before sleep).
     void holdSnow(bool on) { snowHeld_ = on; }
 
+    // Rows from `top` down are Pris's card's this frame: the visualizer keeps above them.
+    void reserve(int top) { reserveTop_ = top; }
+
     // Show one screensaver (a SaverId) instead of rotating; for tools/preview.
     void pinSaver(int id) { pinnedSaver_ = id; }
 
@@ -105,6 +110,7 @@ private:
     static int lineWidth16(const char* title, const char* artist);
     void drawIdle(Canvas& c, const NowPlaying& np, const ClockTime& clock, uint32_t ms);
 
+    int reserveTop_ = Canvas::H;
     uint32_t shownKey_ = 0;  // track version, or IDLE_KEY | saver id; 0 = nothing yet
     char title_[128] = "";
     char artist_[128] = "";

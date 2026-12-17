@@ -8,3 +8,4 @@ extern const Font sora_title_regular;  // Sora-Regular.ttf, 14 px
 extern const Font sora_artist;  // Sora-Medium.ttf, 11 px
 extern const Font sora_clock;  // Sora-Light.ttf, 58 px
 extern const Font sora_micro;  // Sora-Regular.ttf, 9 px
+extern const Font sora_headline;  // Sora-SemiBold.ttf, 21 px

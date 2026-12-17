@@ -388,6 +388,34 @@ void vizTask(void*) {
             xSemaphoreGive(lock);
             continue;
         }
+        // Pris: "LMDP", version 1, an id (4), seconds to show (0: take it down), the headline's
+        // length and bytes, the action's. Sent a few times; the same id again is ignored. It
+        // expires here, at most 30 s on, Mac or no Mac.
+        if (len >= 12 && memcmp(buf, "LMDP", 4) == 0 && buf[4] == 1) {
+            const uint32_t id = (uint32_t)buf[5] << 24 | buf[6] << 16 | buf[7] << 8 | buf[8];
+            const int seconds = buf[9] < 30 ? buf[9] : 30, hl = buf[10];
+            if (11 + hl + 1 > len) continue;
+            const int al = buf[11 + hl];
+            if (11 + hl + 1 + al > len) continue;
+            xSemaphoreTake(lock, portMAX_DELAY);
+            PrisCue& q = shared.pris;
+            if (!seconds && id == q.id) q.untilMs = millis() | 1;  // down now (its slide out is cut)
+            const bool took = seconds && id != q.id;
+            if (took) {
+                q.id = id;
+                q.startMs = millis();
+                q.untilMs = (q.startMs + seconds * 1000) | 1;
+                const int h = hl < (int)sizeof(q.headline) - 1 ? hl : (int)sizeof(q.headline) - 1;
+                const int a = al < (int)sizeof(q.action) - 1 ? al : (int)sizeof(q.action) - 1;
+                memcpy(q.headline, buf + 11, h), q.headline[h] = 0;
+                memcpy(q.action, buf + 12 + hl, a), q.action[a] = 0;
+            }
+            xSemaphoreGive(lock);
+            logTo(from.sin_addr.s_addr);
+            if (took) say("pris %08x up for %d s\n", (unsigned)id, seconds);
+            if (!seconds) say("pris %08x down\n", (unsigned)id);
+            continue;
+        }
         if (len >= 24 && memcmp(buf, "LMDV", 4) == 0 && buf[4] == 1) {
             logTo(from.sin_addr.s_addr);
             xSemaphoreTake(lock, portMAX_DELAY);

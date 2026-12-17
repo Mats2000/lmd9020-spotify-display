@@ -120,12 +120,30 @@ int main(int argc, char** argv) {
         if (const char* style = getenv("PREVIEW_STYLE")) np.audio.style = (uint8_t)atoi(style);
         if (const char* scheme = getenv("PREVIEW_SCHEME")) np.audio.scheme = (uint8_t)atoi(scheme);
     };
-    int frame = 0;
+    // PREVIEW_PRIS="headline|action|ms": Pris's card, up that long before the frame.
+    int prisAt = -1;
+    if (const char* p = getenv("PREVIEW_PRIS")) {
+        char buf[200];
+        snprintf(buf, sizeof(buf), "%s", p);
+        char* a = strchr(buf, '|');
+        char* m = a ? strchr(a + 1, '|') : nullptr;
+        if (a) *a++ = 0;
+        if (m) *m++ = 0;
+        snprintf(np.pris.headline, sizeof(np.pris.headline), "%s", buf);
+        snprintf(np.pris.action, sizeof(np.pris.action), "%s", a ? a : "");
+        prisAt = m ? atoi(m) : 3000;
+        np.pris.id = 1;
+    }
+    int frame = 0, top = Canvas::H;
     auto renderAt = [&](uint32_t t) {
         canvas.rows = rows[frame & 1];
         canvas.shown = rows[(frame + 1) & 1];
         if (withAudio && np.playing) song(t);
+        if (prisAt >= 0 && t + prisAt >= ms && !np.pris.untilMs) np.pris.startMs = t, np.pris.untilMs = t + 12000;
+        top = prisTop(np.pris, t);
+        scene.reserve(top);
         scene.render(canvas, np, clock, t);
+        drawPris(canvas, np.pris, t);
         frame++;
     };
     // PREVIEW_DUMP=prefix also writes every frame from PREVIEW_DUMP_FROM ms on, for animations.
@@ -166,11 +184,12 @@ int main(int argc, char** argv) {
         for (int x = 0; x < Canvas::W; x++) {
             RGB p = fromRGB332(framebuffer[y][x]);
             const GlowRegion& glow = scene.glowRegion();
-            if (glow.on) {
+            if (y >= top) {  // Pris's card: RGB332, whatever the scene's palettes
+            } else if (glow.on) {
                 RGB g = glowColour(glow.look, framebuffer[y][x]);
                 p = RGB{(uint8_t)(g.r * glow.level >> 8), (uint8_t)(g.g * glow.level >> 8), (uint8_t)(g.b * glow.level >> 8)};
             }
-            if (region.on && x >= region.x0 && x < region.x1 && y >= region.y0 && y < region.y1) {
+            if (region.on && x >= region.x0 && x < region.x1 && y >= region.y0 && y < region.y1 && y < top) {
                 uint32_t c = artPalette(region.art)[framebuffer[y][x]];
                 p = RGB{(uint8_t)(((c >> 16) & 255) * region.level >> 8), (uint8_t)(((c >> 8) & 255) * region.level >> 8),
                         (uint8_t)((c & 255) * region.level >> 8)};

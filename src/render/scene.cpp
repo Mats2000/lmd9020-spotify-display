@@ -292,7 +292,7 @@ void Scene::drawNowPlaying(Canvas& c, const NowPlaying& np, uint32_t ms, bool co
             vizScheme_ = np.audio.scheme < SCHEME_COUNT ? np.audio.scheme : 0;
             vizOne_ = RGB{np.audio.one[0], np.audio.one[1], np.audio.one[2]};
         }
-        drawVisualizer(vizStyle_, c, x0, y0, x0 + ART_W, y0 + ART_H, y0 + ART_H + 4,
+        drawVisualizer(vizStyle_, c, x0, y0, x0 + ART_W, y0 + ART_H, y0 + ART_H + 4 < reserveTop_ ? y0 + ART_H + 4 : reserveTop_,
                        (dtMs_ > 100 ? 100 : dtMs_) * 0.001f, ms, in, viz_);
         glow_.on = true;
         glow_.look = glowLook(pal_, glowAmount_, vizScheme_, vizOne_);

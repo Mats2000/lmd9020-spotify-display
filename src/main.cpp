@@ -131,10 +131,10 @@ static void pollButton() {
 }
 
 // The cover's own colours, encoded at the scene's brightness, for its rectangle on screen.
-static void showCoverPalette(const CoverRegion& r) {
+static void showCoverPalette(const CoverRegion& r, int top) {
     static uint32_t version = 0;
     static int level = -1;
-    if (!r.on) {
+    if (!r.on || top <= r.y0) {
         ESP_8_BIT_composite::setRegion(0, 0, 0, 0, nullptr);
         level = -1;
         return;
@@ -149,13 +149,13 @@ static void showCoverPalette(const CoverRegion& r) {
         }
         version = r.version, level = r.level;
     }
-    ESP_8_BIT_composite::setRegion(r.x0, r.y0, r.x1, r.y1, encoded);
+    ESP_8_BIT_composite::setRegion(r.x0, r.y0, r.x1, r.y1 < top ? r.y1 : top, encoded);
 }
 
 // The visualizer's palette, encoded at the scene's brightness, for every row while it's on.
 static uint32_t glowTable[256];
 
-static void showGlowPalette(const GlowRegion& g) {
+static void showGlowPalette(const GlowRegion& g, int top) {
     static int amount = -1, level = -1, style = -1, scheme = -1;
     static uint32_t one = 0;
     static int text = -1, blend = -1;
@@ -177,7 +177,7 @@ static void showGlowPalette(const GlowRegion& g) {
         }
         amount = g.look.amount, level = g.level, version = g.version, style = g.style, scheme = g.scheme, one = g.one, text = g.look.text, blend = g.blend;
     }
-    ESP_8_BIT_composite::setBand(0, Canvas::H, glowTable);
+    ESP_8_BIT_composite::setBand(0, top, glowTable);
 }
 
 // Sleep: after SLEEP_AFTER_MINUTES with nothing playing, fade out and power down
@@ -188,9 +188,11 @@ static void showGlowPalette(const GlowRegion& g) {
 static bool handleSleep() {
     if (np.playing) lastActiveMs = millis();
     const uint32_t sleepMs = SLEEP_AFTER_MINUTES * 60000UL, idleMs = millis() - lastActiveMs;
-    bool sleepy = SLEEP_AFTER_MINUTES > 0 && idleMs >= sleepMs;
+    // A card from Pris wakes it for as long as she's up (her quiet hours are kept on the Mac).
+    const bool pris = np.pris.untilMs && (int32_t)(np.pris.untilMs - millis()) > 0;
+    bool sleepy = SLEEP_AFTER_MINUTES > 0 && idleMs >= sleepMs && !pris;
     bool lastMinutes = SLEEP_AFTER_MINUTES > 0 && idleMs + REFRESH_BEFORE_SLEEP_SECONDS * 1000UL >= sleepMs;
-    scene.holdSnow(buttonSnow || lastMinutes);
+    scene.holdSnow(buttonSnow || (lastMinutes && !pris));
     scene.setAwake(!sleepy);
 
     if (sleepy && scene.dark() && !signalOff) {
@@ -236,15 +238,28 @@ void loop() {
     canvas.shown = video.getDisplayedFrameBufferLines();
     uint32_t start = micros();
     stage = STAGE_DRAWING;
-    scene.render(canvas, np, clock, millis());
+    // Pris's card takes the rows from `top` down; rows it has just left hold its RGB332, which the
+    // visualizer mustn't feed back from.
+    const uint32_t nowMs = millis();
+    static int lastTop = Canvas::H;
+    const int top = prisTop(np.pris, nowMs);
+    if (top > lastTop && canvas.shown)
+        for (int y = lastTop; y < top; y++) memset(canvas.shown[y], 0, Canvas::W);
+    if (top == Canvas::H && lastTop < Canvas::H) say("pris %08x gone\n", (unsigned)np.pris.id);
+    const bool firstFrame = top < Canvas::H && lastTop == Canvas::H;
+    lastTop = top;
+    scene.reserve(top);
+    scene.render(canvas, np, clock, nowMs);
+    drawPris(canvas, np.pris, nowMs);
+    if (firstFrame) say("pris %08x drawn\n", (unsigned)np.pris.id);
     bool black = np.audio.blackUntil && (int32_t)(np.audio.blackUntil - millis()) > 0;
     if (black || (np.audio.flashUntil && (int32_t)(np.audio.flashUntil - millis()) > 0)) {
         canvas.fill(black ? 0x00 : 0xFF);  // black or white, with the cover's and the glow's palettes off
         ESP_8_BIT_composite::setRegion(0, 0, 0, 0, nullptr);
         ESP_8_BIT_composite::setBand(0, 0, nullptr);
     } else {
-        showCoverPalette(scene.coverRegion());
-        showGlowPalette(scene.glowRegion());
+        showCoverPalette(scene.coverRegion(), top);
+        showGlowPalette(scene.glowRegion(), top);
     }
 
     // Over two fields (33 ms) drops a frame.
